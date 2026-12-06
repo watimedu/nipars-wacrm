@@ -1,0 +1,7 @@
+# CRM repository sync
+
+StudyPak runs a single workflow to reconcile the `main` branches of `watimedu/studypak-wacrm`, `watimedu/nipars-wacrm`, and `watimedu/srmc-wacrm`. The workflow runs on StudyPak pushes and checks all three repositories every 15 minutes. GitHub can delay scheduled runs. Use **Actions → Sync CRM repositories → Run workflow** to reconcile sooner.
+
+Activate sync by saving `CRM_SYNC_TOKEN` as an Actions repository secret in StudyPak. Use a fine-grained GitHub token for the `watimedu` account scoped to the three repositories, with **Contents** and **Workflows** set to read and write. The workflow needs access to each `main` branch and uses fast-forward pushes. Its run reports a conflict before pushing any merge if two changes overlap. Resolve the reported changes on `main` so the conflicting versions agree, then rerun the workflow.
+
+Shared tracked files are copied across all three GitHub repositories. The broadcast worker script, its schedule workflow, and its trusted GitHub identity are specific to each repository. Keep credentials and instance settings in the deployment platform and GitHub configuration. Each hosted CRM uses its own connected Git repository, Supabase project, applied migrations, and WhatsApp credentials. Set each new repository's `BROADCAST_WORKER_URL` variable to the HTTPS `/api/broadcasts/worker` URL of its own deployment when ready to send queued broadcasts.
