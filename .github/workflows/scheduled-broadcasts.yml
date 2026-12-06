@@ -1,0 +1,69 @@
+name: Scheduled broadcasts
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Recovery only. GitHub cron can be delayed by hours, so the active job
+    # below supplies the one-minute cadence and hands off before timeout.
+    - cron: '17 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+  id-token: write
+
+concurrency:
+  group: scheduled-broadcasts
+  cancel-in-progress: false
+
+jobs:
+  drain:
+    name: Send due campaigns
+    if: ${{ vars.BROADCAST_WORKER_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 310
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Keep one-minute schedule alive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BROADCAST_WORKER_URL: ${{ vars.BROADCAST_WORKER_URL }}
+        run: |
+          consecutive_failures=0
+          longest_failure_streak=0
+          started=$SECONDS
+          tick=0
+          while (( SECONDS - started < 18000 )); do
+            tick=$((tick + 1))
+            next_tick=$((SECONDS + 60))
+            if .github/scripts/run-broadcast-worker.sh; then
+              if (( consecutive_failures > 0 )); then
+                echo "Worker recovered after ${consecutive_failures} failed tick(s)."
+              fi
+              consecutive_failures=0
+            else
+              consecutive_failures=$((consecutive_failures + 1))
+              if (( consecutive_failures > longest_failure_streak )); then
+                longest_failure_streak=$consecutive_failures
+              fi
+              echo "::warning::Worker tick ${tick} failed. The scheduler will retry on the next tick."
+            fi
+            if (( SECONDS < next_tick )); then
+              sleep "$((next_tick - SECONDS))"
+            fi
+          done
+
+          # workflow_dispatch events created by GITHUB_TOKEN are allowed to
+          # start a new run. It queues behind this run because concurrency is
+          # cancel-in-progress:false, creating a clean five-hour handoff.
+          gh workflow run scheduled-broadcasts.yml --ref main
+
+          # A recovered transient tick is a warning. Keep the job red
+          # for a sustained outage or an unfinished recovery at handoff.
+          if (( longest_failure_streak >= 3 || consecutive_failures > 0 )); then
+            echo "Worker failure streak peaked at ${longest_failure_streak}, with ${consecutive_failures} still unresolved at handoff." >&2
+            exit 1
+          fi
