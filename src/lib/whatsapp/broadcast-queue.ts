@@ -154,6 +154,48 @@ async function updateRecipient(db: SupabaseClient, id: string, values: Record<st
   return (data ?? []).length > 0;
 }
 
+type SendPreparation = 'started' | 'unavailable' | 'excluded' | 'no_consent';
+
+function rpcMissing(code: string | undefined): boolean {
+  return code === 'PGRST202' || code === '42883';
+}
+
+async function prepareQueueSend(db: SupabaseClient, accountId: string, args: {
+  p_recipient_id: string;
+  p_claim_token: string;
+  p_phone: string;
+  p_default_cap: number;
+}): Promise<SendPreparation> {
+  const { data, error } = await db.rpc('prepare_whatsapp_queue_send', args);
+  if (!error) return data as SendPreparation;
+  if (!rpcMissing(error.code)) throw new Error(`recipient attempt reservation failed: ${error.message}`);
+
+  // A copied CRM can deploy shared code before applying its own migration.
+  const eligibility = await loadBroadcastEligibility(db, accountId, [args.p_phone]);
+  const allowed = eligibility(args.p_phone);
+  if (!allowed.eligible) return allowed.reason ?? 'no_consent';
+  const { data: started, error: startError } = await db.rpc('begin_whatsapp_queue_send', args);
+  if (startError) throw new Error(`recipient attempt reservation failed: ${startError.message}`);
+  return started ? 'started' : 'unavailable';
+}
+
+async function confirmQueueSend(db: SupabaseClient, id: string, token: string, messageId: string, sentAt: string) {
+  const { error } = await db.rpc('confirm_whatsapp_queue_send', {
+    p_recipient_id: id, p_claim_token: token, p_message_id: messageId, p_sent_at: sentAt,
+  });
+  if (!error) return;
+  if (!rpcMissing(error.code)) throw new Error(`recipient send confirmation failed: ${error.message}`);
+
+  const { error: usageError } = await db.from('whatsapp_queue_daily_usage').update({ used_at: sentAt })
+    .eq('recipient_id', id).eq('claim_token', token);
+  if (usageError) console.error('[broadcast-queue] usage confirmation failed:', usageError.message);
+  await updateRecipient(db, id, {
+    status: 'sent', sent_at: sentAt, whatsapp_message_id: messageId,
+    error_message: null, attempt_started_at: null, next_attempt_at: null,
+    queue_rate_limited: false, queue_error_at: null,
+  });
+}
+
 /**
  * Send what is due for one broadcast until `deadlineMs`. Safe to call
  * concurrently from anywhere — only the lease holder sends.
@@ -272,30 +314,25 @@ export async function drainBroadcast(
             next_attempt_at: null, queue_rate_limited: false, queue_error_at: new Date(now()).toISOString() })) result.failed++;
           continue;
         }
-        const eligibility = await loadBroadcastEligibility(db, broadcast.account_id, [phone]);
-        const allowed = eligibility(phone);
-        if (!allowed.eligible) {
+        const preparation = await prepareQueueSend(db, broadcast.account_id, {
+          p_recipient_id: row.id, p_claim_token: senderToken, p_phone: phone, p_default_cap: dailyCap,
+        });
+        if (preparation === 'excluded' || preparation === 'no_consent') {
           if (await updateRecipient(db, row.id, {
             status: 'failed',
-            error_message: allowed.reason === 'excluded'
+            error_message: preparation === 'excluded'
               ? 'Not sent: number is on the opt-out / exclusion list'
               : 'Not sent: no recorded consent for this contact',
             next_attempt_at: null,
-            queue_skipped_opt_out: allowed.reason === 'excluded',
+            queue_skipped_opt_out: preparation === 'excluded',
             queue_rate_limited: false,
             queue_error_at: new Date(now()).toISOString(),
           })) result.failed++;
           continue;
         }
 
-        if (now() >= deadlineMs) break;
+        if (preparation !== 'started') continue;
         const attempt = (row.attempt_count ?? 0) + 1;
-        const { data: started, error: startError } = await db.rpc('begin_whatsapp_queue_send', {
-          p_recipient_id: row.id, p_claim_token: senderToken, p_phone: phone,
-          p_default_cap: dailyCap,
-        });
-        if (startError) throw new Error(`recipient attempt reservation failed: ${startError.message}`);
-        if (!started) continue;
         if (now() >= deadlineMs) {
           await updateRecipient(db, row.id, { attempt_started_at: null, attempt_count: attempt - 1 });
           const { error } = await db.from('whatsapp_queue_daily_usage').delete()
@@ -330,14 +367,7 @@ export async function drainBroadcast(
 
         if (messageId) {
           const sentAt = new Date(now()).toISOString();
-          const { error } = await db.from('whatsapp_queue_daily_usage').update({ used_at: sentAt })
-            .eq('recipient_id', row.id).eq('claim_token', senderToken);
-          if (error) console.error('[broadcast-queue] usage confirmation failed:', error.message);
-          await updateRecipient(db, row.id, {
-            status: 'sent', sent_at: sentAt, whatsapp_message_id: messageId,
-            error_message: null, attempt_started_at: null, next_attempt_at: null,
-            queue_rate_limited: false, queue_error_at: null,
-          });
+          await confirmQueueSend(db, row.id, senderToken, messageId, sentAt);
           result.sent++;
         } else {
           const kind = classifySendError(lastErr);
