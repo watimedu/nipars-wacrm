@@ -48,8 +48,16 @@ export function QueueMonitor({
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let refreshWhenVisible = false;
 
     async function refresh() {
+      timer = undefined;
+      if (document.visibilityState !== 'visible') {
+        refreshWhenVisible = true;
+        return;
+      }
+      refreshWhenVisible = false;
+      let refreshAfterMs = 20_000;
       try {
         const query = new URLSearchParams({ broadcastId });
         const response = await fetch(`/api/queue-status?${query}`, {
@@ -57,22 +65,33 @@ export function QueueMonitor({
         });
         if (!response.ok) throw new Error('Queue status unavailable');
         const snapshot = (await response.json()) as QueueStatus;
+        if (snapshot.isPaused || snapshot.isDelayedByRateLimit || snapshot.dailyUsage?.remaining === 0) {
+          refreshAfterMs = 60_000;
+        }
         if (!controller.signal.aborted) {
           setStatus(snapshot);
           setUnavailable(false);
         }
       } catch {
         if (!controller.signal.aborted) setUnavailable(true);
+        refreshAfterMs = 60_000;
       } finally {
         if (active && !controller.signal.aborted)
-          timer = setTimeout(() => void refresh(), 5000);
+          timer = setTimeout(() => void refresh(), refreshAfterMs);
       }
     }
 
     void refresh();
+    function refreshOnShow() {
+      if (document.visibilityState !== 'visible' || (timer === undefined && !refreshWhenVisible)) return;
+      clearTimeout(timer);
+      void refresh();
+    }
+    document.addEventListener('visibilitychange', refreshOnShow);
     return () => {
       controller.abort();
       clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refreshOnShow);
     };
   }, [broadcastId, active]);
 

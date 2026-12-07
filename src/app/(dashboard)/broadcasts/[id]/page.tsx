@@ -170,6 +170,10 @@ function downloadBlob(filename: string, content: string) {
   URL.revokeObjectURL(url);
 }
 
+type RecipientListRow = Pick<BroadcastRecipient,
+  'id' | 'status' | 'sent_at' | 'delivered_at' | 'read_at' | 'error_message' | 'queue_skipped_opt_out' | 'queue_undeliverable'
+> & { contact: Pick<NonNullable<BroadcastRecipient['contact']>, 'name' | 'phone'> | null };
+
 export default function BroadcastDetailPage() {
   const params = useParams();
   const router = useRouter();
@@ -180,7 +184,7 @@ export default function BroadcastDetailPage() {
   const { canSendMessages } = useAuth();
 
   const [broadcast, setBroadcast] = useState<Broadcast | null>(null);
-  const [recipients, setRecipients] = useState<BroadcastRecipient[]>([]);
+  const [recipients, setRecipients] = useState<RecipientListRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<DisplayRecipientStatus | 'all'>(
@@ -211,9 +215,10 @@ export default function BroadcastDetailPage() {
 
       const { data: recs, error: recsError } = await supabase
         .from('broadcast_recipients')
-        .select('*, contact:contacts(*)')
+        .select('id, status, sent_at, delivered_at, read_at, error_message, queue_skipped_opt_out, queue_undeliverable, contact:contacts(name, phone)')
         .eq('broadcast_id', broadcastId)
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .overrideTypes<RecipientListRow[], { merge: false }>();
 
       if (recsError) throw recsError;
       setRecipients(recs ?? []);
@@ -228,19 +233,27 @@ export default function BroadcastDetailPage() {
     fetchData();
   }, [fetchData]);
 
-  // While the server-side queue is sending, refresh progress every 5 s.
   const isSending = broadcast?.status === 'sending' || broadcast?.status === 'scheduled';
   const cancelled = broadcast?.status === 'cancelled';
   const paused = broadcast?.status === 'paused';
   const watchProgress = isSending || Boolean((cancelled || paused) && broadcast?.delivery_locked_at);
   useEffect(() => {
     if (!watchProgress) return;
-    const timer = setInterval(() => void fetchData(), 5000);
-    // Give the last in-flight request time to record its result after a stop.
-    const stop = isSending ? null : setTimeout(() => clearInterval(timer), 25_000);
+    const interval = isSending ? 20_000 : 5_000;
+    const stopAt = isSending ? Infinity : Date.now() + 25_000;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+
+    async function refreshProgress() {
+      if (Date.now() >= stopAt) return;
+      if (document.visibilityState === 'visible') await fetchData();
+      if (!stopped) timer = setTimeout(() => void refreshProgress(), interval);
+    }
+
+    timer = setTimeout(() => void refreshProgress(), interval);
     return () => {
-      clearInterval(timer);
-      if (stop) clearTimeout(stop);
+      stopped = true;
+      clearTimeout(timer);
     };
   }, [watchProgress, isSending, fetchData]);
 
