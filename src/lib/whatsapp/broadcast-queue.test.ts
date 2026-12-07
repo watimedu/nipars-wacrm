@@ -19,7 +19,7 @@ const {
 // consent-server and finalizeBroadcastStatus.
 // ------------------------------------------------------------
 type Row = Record<string, unknown>;
-function fakeDb(tables: Record<string, Row[]>) {
+function fakeDb(tables: Record<string, Row[]>, optimizedSends = true) {
   const cmp = (a: unknown, b: unknown) => String(a ?? '').localeCompare(String(b ?? ''));
   function parseOr(expr: string): (r: Row) => boolean {
     const parts = expr.split(',').map((p) => {
@@ -53,8 +53,18 @@ function fakeDb(tables: Record<string, Row[]>) {
           id: row.id, phone: tables.contacts?.find((c) => c.id === row.contact_id)?.phone_normalized ?? '',
         })), error: null });
       }
-      if (name === 'begin_whatsapp_queue_send') {
+      if (name === 'prepare_whatsapp_queue_send' || name === 'begin_whatsapp_queue_send') {
+        const prepare = name === 'prepare_whatsapp_queue_send';
+        if (prepare && !optimizedSends) return Promise.resolve({ data: null, error: { code: 'PGRST202' } });
         const row = tables.broadcast_recipients?.find((row) => row.id === args.p_recipient_id && row.status === 'pending');
+        if (prepare && row) {
+          const accountId = tables.broadcasts?.find((b) => b.id === row.broadcast_id)?.account_id;
+          const samePhone = (contact: Row) => contact.account_id === accountId && contact.phone_normalized === args.p_phone;
+          if (tables.contact_exclusions?.some(samePhone)) return Promise.resolve({ data: 'excluded', error: null });
+          if (!tables.contacts?.some((c) => samePhone(c) && c.consent_status === 'granted')) {
+            return Promise.resolve({ data: 'no_consent', error: null });
+          }
+        }
         if (row) {
           row.attempt_started_at = new Date(now()).toISOString();
           row.attempt_count = Number(row.attempt_count) + 1;
@@ -63,7 +73,20 @@ function fakeDb(tables: Record<string, Row[]>) {
             used_at: new Date(now()).toISOString(),
           });
         }
-        return Promise.resolve({ data: Boolean(row), error: null });
+        return Promise.resolve({ data: prepare ? (row ? 'started' : 'unavailable') : Boolean(row), error: null });
+      }
+      if (name === 'confirm_whatsapp_queue_send') {
+        if (!optimizedSends) return Promise.resolve({ data: null, error: { code: 'PGRST202' } });
+        const row = tables.broadcast_recipients?.find((r) => r.id === args.p_recipient_id && r.status === 'pending');
+        const usage = tables.whatsapp_queue_daily_usage?.find((u) => u.recipient_id === args.p_recipient_id && u.claim_token === args.p_claim_token);
+        if (!usage) throw new Error('Expected the quota reservation');
+        usage.used_at = args.p_sent_at;
+        if (row) Object.assign(row, {
+          status: 'sent', sent_at: args.p_sent_at, whatsapp_message_id: args.p_message_id,
+          error_message: null, attempt_started_at: null, next_attempt_at: null,
+          queue_rate_limited: false, queue_error_at: null,
+        });
+        return Promise.resolve({ data: null, error: null });
       }
       if (name !== 'claim_broadcast_queue_sender') throw new Error(`Unsupported RPC: ${name}`);
       const senders = (tables.broadcast_queue_senders ??= []);
@@ -174,6 +197,15 @@ beforeEach(() => { clock = T0; sleep.mockClear(); delete process.env.BROADCAST_S
 afterEach(() => { delete process.env.BROADCAST_MESSAGES_PER_SECOND; vi.unstubAllEnvs(); });
 
 describe('drainBroadcast', () => {
+  it('can still record an accepted send on a database awaiting its migration', async () => {
+    const { tables } = world({ recipients: [{}] });
+    const send = vi.fn(async () => ({ messageId: 'wamid.legacy' }));
+    await drainBroadcast(fakeDb(tables, false), 'b1', T0 + 50_000, { send, sleep, now });
+    expect(send).toHaveBeenCalledOnce();
+    expect(tables.broadcast_recipients[0]).toMatchObject({ status: 'sent', whatsapp_message_id: 'wamid.legacy' });
+    expect(tables.whatsapp_queue_daily_usage[0].used_at).toBe(tables.broadcast_recipients[0].sent_at);
+  });
+
   it('releases the reserved slot when Meta returns a terminal 131026 even with a 5xx response', async () => {
     const { db, tables } = world();
     const send = vi.fn()
