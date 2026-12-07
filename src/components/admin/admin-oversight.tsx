@@ -42,7 +42,7 @@ import type { ActivityKind } from '@/lib/dashboard/types';
 import { broadcastStatusConfig, getBroadcastStatus } from '@/lib/broadcast-status';
 import type { BroadcastDeliveryAction } from '@/lib/whatsapp/broadcast-delivery-control';
 
-const BROADCAST_REFRESH_MS = 10_000;
+const BROADCAST_REFRESH_MS = 30_000;
 
 const KIND_ICON: Record<ActivityKind, ComponentType<{ className?: string }>> = {
   message: MessageSquare,

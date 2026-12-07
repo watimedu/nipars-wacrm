@@ -9,7 +9,7 @@ import {
 
 type Row = Record<string, unknown>
 
-function fakeDb(tables: Record<string, Row[]>) {
+function fakeDb(tables: Record<string, Row[]>, lookupAvailable = true) {
   const columnOf = (column: string) =>
     column === 'conversations.account_id' ? 'account_id' : column
 
@@ -67,7 +67,20 @@ function fakeDb(tables: Record<string, Row[]>) {
     return builder
   }
 
-  return { from: query } as unknown as SupabaseClient
+  return {
+    from: query,
+    rpc(name: string, args: { p_account_id: string; p_wamid: string }) {
+      if (name !== 'find_whatsapp_status_target') throw new Error(`Unsupported RPC: ${name}`)
+      const isMatch = (row: Row) => row.account_id === args.p_account_id && row.message_id === args.p_wamid
+      return { single: async () => lookupAvailable ? ({
+        data: {
+          messages: (tables.messages ?? []).filter(isMatch),
+          is_broadcast: (tables.broadcast_recipients ?? []).some(isMatch),
+        },
+        error: null,
+      }) : ({ data: null, error: { code: 'PGRST202' } }) }
+    },
+  } as unknown as SupabaseClient
 }
 
 const status = (overrides: Partial<IncomingMessageStatus> = {}): IncomingMessageStatus => ({
@@ -90,6 +103,20 @@ function message(overrides: Row = {}): Row {
 }
 
 describe('applyMessageStatus', () => {
+  it('uses the inbox lookup while the new database function is unavailable', async () => {
+    const tables = { messages: [message()] }
+    await applyMessageStatus(fakeDb(tables, false), 'acc-1', status())
+    expect(tables.messages[0].status).toBe('delivered')
+  })
+
+  it('does not park a known broadcast receipt in the inbox', async () => {
+    const tables: Record<string, Row[]> = {
+      broadcast_recipients: [{ account_id: 'acc-1', message_id: 'wamid.1' }],
+    }
+    await expect(applyMessageStatus(fakeDb(tables), 'acc-1', status())).resolves.toEqual([])
+    expect(tables.pending_message_statuses).toBeUndefined()
+  })
+
   it('advances the row and reports it', async () => {
     const tables = { messages: [message()] }
     const advanced = await applyMessageStatus(fakeDb(tables), 'acc-1', status())

@@ -186,11 +186,25 @@ export async function applyMessageStatus(
   incoming: IncomingMessageStatus,
 ): Promise<AdvancedMessage[]> {
   if (!isMessageStatus(incoming.status)) return []
-  const rows = await findAccountMessages(db, accountId, incoming.wamid)
+  const { data, error } = await db.rpc('find_whatsapp_status_target', {
+    p_account_id: accountId,
+    p_wamid: incoming.wamid,
+  }).single<{ messages: AccountMessage[]; is_broadcast: boolean }>()
+  // A separately deployed CRM can receive code before its database migration.
+  const lookupUnavailable = error?.code === 'PGRST202' || error?.code === '42883'
+  if (error && !lookupUnavailable) {
+    console.error('[message-status] receipt target lookup failed:', error.message)
+    return []
+  }
+  const rows = lookupUnavailable ? await findAccountMessages(db, accountId, incoming.wamid) : data?.messages
   if (!rows) return []
   if (rows.length > 0) {
     return advanceMessages(db, rows, incoming.status, incoming.failure)
   }
+
+  // The webhook handles broadcast recipients separately. They have no inbox
+  // row to replay these statuses onto.
+  if (data?.is_broadcast) return []
 
   await storePendingStatus(db, accountId, incoming)
   return applyPendingMessageStatuses(db, accountId, incoming.wamid)
