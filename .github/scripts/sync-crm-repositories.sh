@@ -8,6 +8,11 @@ readonly -a worker_files=(
   .github/workflows/scheduled-broadcasts.yml
   src/lib/github-actions-oidc.ts
 )
+readonly target="${1:-}"
+case "$target" in
+  ""|studypak-wacrm|nipars-wacrm|srmc-wacrm) ;;
+  *) printf 'Unsupported CRM sync target: %s\n' "$target" >&2; exit 1 ;;
+esac
 declare -a heads=() urls=() updates=()
 
 scratch=$(mktemp -d)
@@ -18,6 +23,15 @@ shared_tree() {
   git read-tree "$1"
   git update-index --force-remove -- "${worker_files[@]}"
   git write-tree
+}
+
+snapshot_commit() {
+  local tree=$1 parent=$2 message=$3 date
+  # A simultaneous run from another repository must create the same shared
+  # parent. Use the parent's timestamp instead of this runner's clock.
+  date=$(git show -s --format=%cI "$parent")
+  GIT_AUTHOR_DATE="$date" GIT_COMMITTER_DATE="$date" \
+    git commit-tree "$tree" -p "$parent" -m "$message"
 }
 
 for repository in "${repositories[@]}"; do
@@ -34,7 +48,9 @@ if base=$(git merge-base --octopus "${heads[@]}"); then
 else
   git merge-base --is-ancestor "$bootstrap_sha" "${heads[0]}"
   base_tree=$(shared_tree "$bootstrap_sha")
-  base=$(git commit-tree "$base_tree" -m 'CRM shared code baseline')
+  bootstrap_date=$(git show -s --format=%cI "$bootstrap_sha")
+  base=$(GIT_AUTHOR_DATE="$bootstrap_date" GIT_COMMITTER_DATE="$bootstrap_date" \
+    git commit-tree "$base_tree" -m 'CRM shared code baseline')
 fi
 
 merged=$base
@@ -53,7 +69,7 @@ done
 tree=$(git rev-parse "$merged^{tree}")
 shared=$base
 if [[ "$tree" != "$base_tree" ]]; then
-  shared=$(git commit-tree "$tree" -p "$base" -m 'Synchronize shared CRM code')
+  shared=$(snapshot_commit "$tree" "$base" 'Synchronize shared CRM code')
 fi
 
 for i in "${!heads[@]}"; do
@@ -68,10 +84,17 @@ for i in "${!heads[@]}"; do
   updates[$i]=$(git commit-tree "$target_tree" -p "$head" -p "$shared" -m 'Sync shared CRM changes')
 done
 
-# Prepare every merge before publishing. Ordinary pushes reject a branch that
-# advanced after the fetch; the next run can reconcile the new change.
+# Ordinary pushes reject concurrent updates. Ask the workflow to refetch and
+# reconcile again only if a branch actually advanced since this snapshot.
 for i in "${!heads[@]}"; do
-  if [[ "${updates[$i]}" != "${heads[$i]}" ]]; then
-    git push "${urls[$i]}" "${updates[$i]}:refs/heads/main"
+  if [[ -n "$target" && "${repositories[$i]}" != "$target" ]]; then continue; fi
+  if [[ "${updates[$i]}" == "${heads[$i]}" ]]; then continue; fi
+  if ! git push "${urls[$i]}" "${updates[$i]}:refs/heads/main"; then
+    remote=$(git ls-remote "${urls[$i]}" refs/heads/main)
+    if [[ "${remote%%$'\t'*}" != "${heads[$i]}" ]]; then
+      printf 'CRM changes arrived during sync; retrying with current branch tips.\n' >&2
+      exit 75
+    fi
+    exit 1
   fi
 done

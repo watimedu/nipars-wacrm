@@ -72,7 +72,7 @@ export function CollegesAdmin({
   onShowBroadcasts?: (collegeId: string) => void;
   /** Jump to the Activity tab filtered to this college. */
   onShowActivity?: (collegeId: string) => void;
-  /** A college was created or deleted — refresh lists that name colleges. */
+  /** A college changed — refresh the portal totals and college filters. */
   onChanged?: () => void;
 } = {}) {
   const t = useTranslations('Admin');
@@ -130,13 +130,14 @@ export function CollegesAdmin({
         }
         toast.success(success);
         await load();
+        onChanged?.();
       } catch {
         toast.error(t('networkError'));
       } finally {
         setBusyId(null);
       }
     },
-    [load, t],
+    [load, onChanged, t],
   );
 
   const resetPassword = useCallback(
@@ -335,14 +336,21 @@ export function CollegesAdmin({
                                 {t('approve')}
                               </Button>
                             )}
-                            {c.status === 'active' && (
-                              <Button size="sm" variant="outline" disabled={busy}
+                            {c.status !== 'suspended' && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={busy}
                                 onClick={() => {
-                                  if (window.confirm(t('suspendConfirm', { college: c.name }))) {
-                                    void patch(c.id, { status: 'suspended' }, t('suspended'));
+                                  const pending = c.status === 'pending';
+                                  const action = pending ? 'decline' : 'revokeApproval';
+                                  const message = pending ? 'declined' : 'approvalRevoked';
+                                  if (window.confirm(t(`${action}Confirm`, { college: c.name }))) {
+                                    void patch(c.id, { status: 'suspended' }, t(message));
                                   }
-                                }}>
-                                {t('suspend')}
+                                }}
+                              >
+                                {t(c.status === 'pending' ? 'decline' : 'revokeApproval')}
                               </Button>
                             )}
                             {c.status === 'suspended' && !c.deletionStarted && (
