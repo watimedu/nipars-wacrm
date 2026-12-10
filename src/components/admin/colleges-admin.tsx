@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { Activity, Building2, KeyRound, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Activity, Building2, KeyRound, Loader2, LogIn, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
 import { Badge } from '@/components/ui/badge';
@@ -32,6 +32,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { DirectLoginDialog, type DirectLoginTarget } from './direct-login-dialog';
 import { LoginDialog, type Login } from './login-dialog';
 import { useAuth } from '@/hooks/use-auth';
 import type { CollegeStatus } from '@/lib/admin/college-status';
@@ -82,6 +83,7 @@ export function CollegesAdmin({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [login, setLogin] = useState<{ title: string; login: Login } | null>(null);
+  const [directLogin, setDirectLogin] = useState<DirectLoginTarget | null>(null);
   const [rateDrafts, setRateDrafts] = useState<Record<string, string>>({});
   const [deleteTarget, setDeleteTarget] = useState<College | null>(null);
   const [confirmation, setConfirmation] = useState('');
@@ -149,6 +151,30 @@ export function CollegesAdmin({
         }
         const body = (await res.json()) as { login: Login };
         setLogin({ title: t('newPasswordTitle', { college: college.name }), login: body.login });
+      } catch {
+        toast.error(t('networkError'));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [t],
+  );
+
+  const openDirectLogin = useCallback(
+    async (college: College) => {
+      setBusyId(college.id);
+      try {
+        const res = await fetch(`/api/admin/colleges/${college.id}/direct-login`, { method: 'POST' });
+        if (!res.ok) {
+          toast.error(await readError(res, t('directLoginFailed')));
+          return;
+        }
+        const body = (await res.json()) as { directLogin: { email: string; url: string } };
+        setDirectLogin({
+          title: t('directLoginTitle', { target: college.name }),
+          email: body.directLogin.email,
+          url: body.directLogin.url,
+        });
       } catch {
         toast.error(t('networkError'));
       } finally {
@@ -348,6 +374,11 @@ export function CollegesAdmin({
                               </Button>
                             )}
                             <Button size="sm" variant="ghost" disabled={busy || c.deletionStarted}
+                              aria-label={t('directLogin')} title={t('directLogin')}
+                              onClick={() => void openDirectLogin(c)}>
+                              <LogIn className="h-4 w-4" />
+                            </Button>
+                            <Button size="sm" variant="ghost" disabled={busy || c.deletionStarted}
                               aria-label={t('resetPassword')} title={t('resetPassword')}
                               onClick={() => void resetPassword(c)}>
                               <KeyRound className="h-4 w-4" />
@@ -377,6 +408,7 @@ export function CollegesAdmin({
         }}
       />
       <LoginDialog value={login} onClose={() => setLogin(null)} />
+      <DirectLoginDialog value={directLogin} onClose={() => setDirectLogin(null)} />
       <Dialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
