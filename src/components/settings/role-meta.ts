@@ -1,16 +1,17 @@
-import { Shield, UserCog, UserIcon, type LucideIcon } from 'lucide-react';
+import { Crown, Shield, UserCog, UserIcon, type LucideIcon } from 'lucide-react';
 
 import type { AccountRole } from '@/lib/auth/roles';
 
 /** Display metadata for the Members roster and pending invitations. */
 export const ROLE_META: Record<
   AccountRole,
-  { icon: LucideIcon; label: AccountRole | 'user'; className: string }
+  { icon: LucideIcon; label: AccountRole; className: string }
 > = {
   owner: {
-    icon: UserIcon,
-    label: 'user',
-    className: 'border-border bg-muted text-muted-foreground',
+    icon: Crown,
+    label: 'owner',
+    className:
+      'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300',
   },
   admin: {
     icon: Shield,
