@@ -145,7 +145,10 @@ export function CollegesAdmin({
       if (!window.confirm(t('resetConfirm', { email: college.ownerEmail ?? '' }))) return;
       setBusyId(college.id);
       try {
-        const res = await fetch(`/api/admin/colleges/${college.id}/reset-password`, { method: 'POST' });
+        const res = await fetch(`/api/admin/colleges/${college.id}/reset-password`, {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'StudyPak' },
+        });
         if (!res.ok) {
           toast.error(await readError(res, t('updateFailed')));
           return;
@@ -165,7 +168,10 @@ export function CollegesAdmin({
     async (college: College) => {
       setBusyId(college.id);
       try {
-        const res = await fetch(`/api/admin/colleges/${college.id}/direct-login`, { method: 'POST' });
+        const res = await fetch(`/api/admin/colleges/${college.id}/direct-login`, {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'StudyPak' },
+        });
         if (!res.ok) {
           toast.error(await readError(res, t('directLoginFailed')));
           return;
