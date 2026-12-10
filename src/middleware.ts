@@ -1,6 +1,7 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 import { isPreviewWithoutSupabase } from '@/lib/supabase/preview'
+import { browserLifetimeCookieOptions, isSessionCookie, sessionDeadline } from '@/lib/auth/session-policy'
 
 export async function middleware(request: NextRequest) {
   if (isPreviewWithoutSupabase()) {
@@ -17,10 +18,13 @@ export async function middleware(request: NextRequest) {
     return NextResponse.rewrite(url)
   }
 
+  if (request.nextUrl.pathname === '/auth/callback') return NextResponse.next()
+
   let supabaseResponse = NextResponse.next({ request })
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
 
   const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    supabaseUrl,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
       cookies: {
@@ -28,19 +32,36 @@ export async function middleware(request: NextRequest) {
           return request.cookies.getAll()
         },
         setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value, options }) => request.cookies.set(name, value))
+          cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value))
           supabaseResponse = NextResponse.next({ request })
           cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options)
+            supabaseResponse.cookies.set(name, value, browserLifetimeCookieOptions(name, options, supabaseUrl))
           )
         },
       },
     }
   )
 
-  const { data: { user } } = await supabase.auth.getUser()
+  const { data: { session } } = await supabase.auth.getSession()
+  const deadline = session ? sessionDeadline(session.access_token) : null
+  // getSession reads the cookie. Verify the same token with Supabase before
+  // granting access, and never use its unsigned payload to grant access.
+  const user = session && deadline && deadline > Date.now()
+    ? (await supabase.auth.getUser(session.access_token)).data.user
+    : null
 
-  // getUser() transparently refreshes an expired access token, which
+  const expired = Boolean(session && (!deadline || deadline <= Date.now()))
+  const authenticated = Boolean(user) && !expired
+  if (expired) {
+    // Remove the expired session from the forwarded request as well. API
+    // routes using the SSR client must see the same signed-out state.
+    const expiredCookies = request.cookies.getAll().filter(({ name }) => isSessionCookie(name, supabaseUrl))
+    expiredCookies.forEach(({ name }) => request.cookies.delete(name))
+    supabaseResponse = NextResponse.next({ request })
+    expiredCookies.forEach(({ name }) => supabaseResponse.cookies.set(name, '', { path: '/', maxAge: 0 }))
+  }
+
+  // getSession() transparently refreshes an expired access token, which
   // ROTATES the refresh token and writes the new cookies onto
   // `supabaseResponse` via setAll() above. Any response we return in
   // place of `supabaseResponse` (every redirect / JSON branch below)
@@ -63,7 +84,7 @@ export async function middleware(request: NextRequest) {
   // they can accept the invitation in one click. Without this,
   // a forwarded invite link to someone who's already signed in
   // would silently drop them on /dashboard.
-  if (user && (
+  if (authenticated && request.nextUrl.searchParams.get('reauth') !== '1' && (
     request.nextUrl.pathname === '/login' ||
     request.nextUrl.pathname === '/signup' ||
     request.nextUrl.pathname === '/forgot-password'
@@ -88,14 +109,14 @@ export async function middleware(request: NextRequest) {
   // Every top-level route under src/app/(dashboard)/ belongs here —
   // middleware.test.ts reads that directory and fails on a missing one.
   const protectedPaths = ['/dashboard', '/inbox', '/contacts', '/pipelines', '/broadcasts', '/automations', '/flows', '/agents', '/notifications', '/settings', '/admin']
-  if (!user && protectedPaths.some(path => request.nextUrl.pathname.startsWith(path))) {
+  if (!authenticated && protectedPaths.some(path => request.nextUrl.pathname.startsWith(path))) {
     const url = request.nextUrl.clone()
     url.pathname = '/login'
     return withRefreshedCookies(NextResponse.redirect(url))
   }
 
   // API routes that need auth (not webhooks)
-  if (!user && request.nextUrl.pathname.startsWith('/api/whatsapp/') &&
+  if (!authenticated && request.nextUrl.pathname.startsWith('/api/whatsapp/') &&
       !request.nextUrl.pathname.includes('/webhook')) {
     return withRefreshedCookies(
       NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

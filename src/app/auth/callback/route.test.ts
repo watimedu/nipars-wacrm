@@ -19,6 +19,15 @@ function request(query: string): Request {
   return new Request(`http://localhost:3000/auth/callback?${query}`);
 }
 
+function callbackTarget(response: Response) {
+  const target = new URL(response.headers.get('location')!, 'http://localhost:3000');
+  const handoff = target.searchParams.get('crm-auth-tab-start');
+  expect(handoff).toBeTruthy();
+  expect(response.headers.get('set-cookie')).toContain(`crm-auth-tab-start=${handoff}`);
+  target.searchParams.delete('crm-auth-tab-start');
+  return `${target.pathname}${target.search}${target.hash}`;
+}
+
 beforeEach(() => {
   mocks.exchangeCodeForSession.mockResolvedValue({ error: null });
   mocks.verifyOtp.mockResolvedValue({ error: null });
@@ -38,7 +47,7 @@ describe('GET /auth/callback', () => {
     expect(mocks.exchangeCodeForSession).toHaveBeenCalledWith('pkce-123');
     expect(mocks.verifyOtp).not.toHaveBeenCalled();
     expect(res.status).toBe(303);
-    expect(res.headers.get('location')).toBe('/reset-password');
+    expect(callbackTarget(res)).toBe('/reset-password');
   });
 
   it('verifies a token_hash link through verifyOtp', async () => {
@@ -51,12 +60,12 @@ describe('GET /auth/callback', () => {
       token_hash: 'th-1',
     });
     expect(mocks.exchangeCodeForSession).not.toHaveBeenCalled();
-    expect(res.headers.get('location')).toBe('/reset-password');
+    expect(callbackTarget(res)).toBe('/reset-password');
   });
 
   it('defaults next to /dashboard when absent', async () => {
     const res = await GET(request('code=abc'));
-    expect(res.headers.get('location')).toBe('/dashboard');
+    expect(callbackTarget(res)).toBe('/dashboard');
   });
 
   // `next` is attacker-controllable query input: the callback has just
@@ -64,7 +73,7 @@ describe('GET /auth/callback', () => {
   it('refuses an off-origin next and falls back to /dashboard', async () => {
     for (const next of ['//evil.example', 'https://evil.example', '/\\x']) {
       const res = await GET(request(`code=abc&next=${encodeURIComponent(next)}`));
-      expect(res.headers.get('location')).toBe('/dashboard');
+      expect(callbackTarget(res)).toBe('/dashboard');
     }
   });
 
@@ -77,6 +86,7 @@ describe('GET /auth/callback', () => {
 
     expect(res.status).toBe(303);
     expect(res.headers.get('location')).toBe('/login?error=link_invalid');
+    expect(res.headers.get('set-cookie')).toBeNull();
     expect(console.warn).toHaveBeenCalled();
   });
 
@@ -100,7 +110,8 @@ describe('GET /auth/callback', () => {
 
   it('emits a relative Location so the redirect works behind a reverse proxy', async () => {
     const res = await GET(request('code=abc&next=%2Fjoin%2Ftoken-1'));
-    expect(res.headers.get('location')).toBe('/join/token-1');
+    expect(res.headers.get('location')).toMatch(/^\/join\/token-1\?/);
+    expect(callbackTarget(res)).toBe('/join/token-1');
     expect(res.headers.get('cache-control')).toBe('no-store');
   });
 });

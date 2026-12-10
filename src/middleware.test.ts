@@ -11,6 +11,7 @@ import { NextRequest } from "next/server";
 //                      of the test is that these must survive onto whatever
 //                      response the middleware returns — including redirects.
 let mockUser: { id: string } | null = null;
+let authenticationAge = 0;
 let refreshedCookies: Array<{
   name: string;
   value: string;
@@ -26,13 +27,14 @@ vi.mock("@supabase/ssr", () => ({
     },
   ) => ({
     auth: {
-      // Mirrors real auth-js: an expired access token is transparently
-      // refreshed inside getUser(), which rotates the refresh token and
-      // pushes the new cookies through setAll() before resolving.
-      getUser: async () => {
+      // Auth.js may refresh the access token when loading the session.
+      getSession: async () => {
         if (refreshedCookies.length) opts.cookies.setAll(refreshedCookies);
-        return { data: { user: mockUser } };
+        const timestamp = Math.floor(Date.now() / 1000) - authenticationAge;
+        const claims = Buffer.from(JSON.stringify({ amr: [{ method: 'password', timestamp }] })).toString('base64url');
+        return { data: { session: mockUser ? { access_token: `header.${claims}.signature` } : null } };
       },
+      getUser: async () => ({ data: { user: mockUser } }),
     },
   }),
 }));
@@ -44,6 +46,7 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://test.supabase.co";
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-key";
   mockUser = null;
+  authenticationAge = 0;
   refreshedCookies = [];
 });
 
@@ -78,7 +81,7 @@ describe("middleware — Preview without Supabase settings", () => {
 const ROTATED = {
   name: "sb-test-auth-token",
   value: "rotated-refresh-token",
-  options: { path: "/", httpOnly: true },
+  options: { path: "/", httpOnly: true, maxAge: 3600 },
 };
 
 describe("middleware — refreshed auth cookies survive redirects", () => {
@@ -137,6 +140,33 @@ describe("middleware — refreshed auth cookies survive redirects", () => {
     // No redirect — the normal NextResponse.next() already carries cookies.
     expect(res.headers.get("location")).toBeNull();
     expect(res.cookies.get(ROTATED.name)?.value).toBe(ROTATED.value);
+    expect(res.cookies.get(ROTATED.name)?.maxAge).toBeUndefined();
+  });
+
+  it('ends a session one hour after authentication even if the token has just refreshed', async () => {
+    mockUser = { id: 'user-1' };
+    refreshedCookies = [ROTATED];
+    authenticationAge = 3600;
+
+    const response = await middleware(new NextRequest('https://app.test/dashboard'));
+    expect(response.headers.get('location')).toBe('https://app.test/login');
+    expect(response.cookies.get(ROTATED.name)?.maxAge).toBe(0);
+  });
+
+  it('clears expired chunks before forwarding other API routes and retains the PKCE verifier', async () => {
+    mockUser = { id: 'user-1' };
+    authenticationAge = 3600;
+    const headers = new Headers({ cookie: 'sb-test-auth-token.0=one; sb-test-auth-token.1=two; sb-test-auth-token-code-verifier=keep' });
+    const response = await middleware(new NextRequest('https://app.test/api/automations', { headers }));
+    expect(response.headers.get('x-middleware-request-cookie')).toBe('sb-test-auth-token-code-verifier=keep');
+    expect(response.cookies.get('sb-test-auth-token.0')?.maxAge).toBe(0);
+    expect(response.cookies.get('sb-test-auth-token.1')?.maxAge).toBe(0);
+  });
+
+  it('opens the sign-in form on reauth even if another tab is still signed in', async () => {
+    mockUser = { id: 'user-1' };
+    const response = await middleware(new NextRequest('https://app.test/login?reauth=1'));
+    expect(response.headers.get('location')).toBeNull();
   });
 });
 
