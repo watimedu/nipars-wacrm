@@ -404,12 +404,12 @@ export default function JoinPage() {
     <Card className="w-full max-w-md border-border bg-card">
       {inviteHeader}
       <CardContent className="flex flex-col gap-2">
-        <Link href={`/signup?invite=${encodeURIComponent(token!)}`}>
+        <Link href={`/signup?invite=${encodeURIComponent(token!)}&reauth=1`}>
           <Button className="w-full bg-primary text-primary-foreground hover:bg-primary/90">
             {t('createAndJoin')}
           </Button>
         </Link>
-        <Link href={`/login?invite=${encodeURIComponent(token!)}`}>
+        <Link href={`/login?invite=${encodeURIComponent(token!)}&reauth=1`}>
           <Button
             variant="outline"
             className="w-full border-border text-muted-foreground hover:bg-muted hover:text-foreground"

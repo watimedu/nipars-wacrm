@@ -30,6 +30,8 @@
 // ============================================================
 
 import { createClient } from '@/lib/supabase/server';
+import { serializeCookieHeader } from '@supabase/ssr';
+import { AUTH_TAB_START_COOKIE } from '@/lib/auth/session-policy';
 import {
   loginFailurePath,
   parseEmailLink,
@@ -76,5 +78,12 @@ export async function GET(request: Request) {
     return relativeRedirect(loginFailurePath('link_invalid'));
   }
 
-  return relativeRedirect(next);
+  const handoff = crypto.randomUUID();
+  const target = new URL(next, request.url);
+  target.searchParams.set(AUTH_TAB_START_COOKIE, handoff);
+  const response = relativeRedirect(`${target.pathname}${target.search}${target.hash}`);
+  response.headers.append('Set-Cookie', serializeCookieHeader(AUTH_TAB_START_COOKIE, handoff, {
+    path: '/', maxAge: 120, sameSite: 'lax', secure: new URL(request.url).protocol === 'https:',
+  }));
+  return response;
 }
