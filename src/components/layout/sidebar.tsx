@@ -140,10 +140,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
   // name diverges and the strip becomes meaningful — that's the signal
   // we gate on. Wait for the profile fetch to settle first, otherwise
   // the strip flashes in once the row resolves (a layout jump).
-  const showAccountStrip =
-    !profileLoading &&
-    !!account?.name &&
-    account.name !== profile?.full_name;
+  const showAccountStrip = !profileLoading && !!account?.name;
 
   // Close the drawer when route changes — users opened it to navigate,
   // so once they pick a destination the drawer should get out of the way.
@@ -366,7 +363,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-center gap-2">
                   <p className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-                    {profile?.full_name ?? t("defaultUser")}
+                    {profile?.full_name ?? profile?.email ?? t("defaultUser")}
                   </p>
                   <CrmRoleBadge
                     ownerLabel={t("roleOwner")}
