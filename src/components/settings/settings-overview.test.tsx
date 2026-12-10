@@ -13,29 +13,39 @@ vi.mock('@/hooks/use-theme', () => ({
 }));
 vi.mock('next/navigation', () => ({ usePathname: () => '/settings' }));
 
+function renderOverview(auth: { accountRole: string; isPlatformAdmin: boolean }) {
+  useAuth.mockReturnValue({
+    ...auth,
+    defaultCurrency: 'USD',
+    profile: { full_name: 'College Staff' },
+    profileLoading: false,
+  });
+
+  return renderToStaticMarkup(
+    <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
+      <SettingsOverview onSelect={vi.fn()} />
+    </NextIntlClientProvider>
+  );
+}
+
 describe('SettingsOverview profile badge', () => {
   it.each([
     { accountRole: 'owner', isPlatformAdmin: false },
-    { accountRole: 'owner', isPlatformAdmin: true },
     { accountRole: 'agent', isPlatformAdmin: false },
   ])(
-    'shows User for a $accountRole with platform admin=$isPlatformAdmin',
+    'shows User for a $accountRole when not platform admin',
     (auth) => {
-      useAuth.mockReturnValue({
-        ...auth,
-        defaultCurrency: 'USD',
-        profile: { full_name: 'College Staff' },
-        profileLoading: false,
-      });
-
-      const markup = renderToStaticMarkup(
-        <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
-          <SettingsOverview onSelect={vi.fn()} />
-        </NextIntlClientProvider>
-      );
+      const markup = renderOverview(auth);
 
       expect(markup).toContain('>User</span>');
       expect(markup).not.toContain('>Owner</span>');
     }
   );
+
+  it('shows Owner for a platform admin on settings', () => {
+    const markup = renderOverview({ accountRole: 'owner', isPlatformAdmin: true });
+
+    expect(markup).toContain('>Owner</span>');
+    expect(markup).not.toContain('>User</span>');
+  });
 });

@@ -35,7 +35,7 @@ describe('CrmRoleBadge', () => {
       pathname: '/dashboard',
       isPlatformAdmin: true,
       isOwner: true,
-      label: 'User',
+      label: 'Owner',
     },
     {
       pathname: '/dashboard',

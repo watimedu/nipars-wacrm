@@ -1,5 +1,4 @@
 import { Crown } from 'lucide-react';
-import { usePathname } from 'next/navigation';
 import { useAuth } from '@/hooks/use-auth';
 import { cn } from '@/lib/utils';
 
@@ -9,12 +8,11 @@ interface CrmRoleBadgeProps {
 }
 
 export function CrmRoleBadge({ ownerLabel, userLabel }: CrmRoleBadgeProps) {
-  const pathname = usePathname();
   const { isPlatformAdmin, profileLoading } = useAuth();
 
   if (profileLoading) return null;
 
-  const showOwner = isPlatformAdmin && pathname === '/admin';
+  const showOwner = isPlatformAdmin;
 
   return (
     <span
