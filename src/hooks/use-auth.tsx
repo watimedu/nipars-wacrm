@@ -10,8 +10,9 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { createClient } from "@/lib/supabase/client";
-import type { User } from "@supabase/supabase-js";
+import { browserTabHasSession, createClient, endBrowserTabSession } from "@/lib/supabase/client";
+import type { Session, User } from "@supabase/supabase-js";
+import { REAUTH_LOGIN_PATH, sessionDeadline } from "@/lib/auth/session-policy";
 import { DEFAULT_CURRENCY } from "@/lib/currency";
 import { normalizeCollegeStatus, type CollegeStatus } from "@/lib/admin/college-status";
 import {
@@ -167,6 +168,7 @@ interface ProfileRow {
  */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [deadline, setDeadline] = useState<number | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [account, setAccount] = useState<AccountSummary | null>(null);
   const [isPlatformAdmin, setIsPlatformAdmin] = useState(false);
@@ -326,6 +328,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const supabase = createClient();
     let mounted = true;
 
+    function acceptSession(session: Session | null) {
+      const expiresAt = session && browserTabHasSession() ? sessionDeadline(session.access_token) : null;
+      setDeadline(expiresAt);
+      const currentUser = expiresAt && expiresAt > Date.now() ? session?.user ?? null : null;
+      setUser(currentUser);
+      return currentUser;
+    }
+
     const safetyTimer = setTimeout(() => {
       if (mounted) {
         console.warn("[AuthProvider] getSession() timed out after 3s");
@@ -344,8 +354,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (error) console.error("[AuthProvider] getSession error:", error.message);
 
         if (!mounted) return;
-        const currentUser = session?.user ?? null;
-        setUser(currentUser);
+        const currentUser = acceptSession(session);
 
         if (currentUser) {
           // Don't block session loading on profile fetch — chrome
@@ -373,8 +382,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!mounted) return;
-      const currentUser = session?.user ?? null;
-      setUser(currentUser);
+      const currentUser = acceptSession(session);
 
       if (currentUser) {
         if (currentUser.id !== lastFetchedUserIdRef.current) {
@@ -396,6 +404,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       subscription.unsubscribe();
     };
   }, [fetchProfile]);
+
+  useEffect(() => {
+    if (deadline === null) return;
+
+    function expireIfDue() {
+      if (deadline === null || Date.now() < deadline) return;
+      endBrowserTabSession();
+      setUser(null);
+      window.location.replace(REAUTH_LOGIN_PATH);
+    }
+
+    const timer = setTimeout(expireIfDue, Math.max(0, deadline - Date.now()));
+    window.addEventListener("focus", expireIfDue);
+    window.addEventListener("pageshow", expireIfDue);
+    document.addEventListener("visibilitychange", expireIfDue);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", expireIfDue);
+      window.removeEventListener("pageshow", expireIfDue);
+      document.removeEventListener("visibilitychange", expireIfDue);
+    };
+  }, [deadline]);
 
   const signOut = useCallback(async () => {
     const supabase = createClient();

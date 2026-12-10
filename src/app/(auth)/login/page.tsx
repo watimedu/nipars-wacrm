@@ -38,6 +38,10 @@ function LoginPageInner() {
   // account. After a successful sign-in we send them to the join
   // page to accept rather than to /dashboard.
   const inviteToken = searchParams.get("invite");
+  const reauth = searchParams.get("reauth") === "1";
+  const signupParams = new URLSearchParams();
+  if (inviteToken) signupParams.set("invite", inviteToken);
+  if (reauth) signupParams.set("reauth", "1");
   const t = useTranslations("LoginPage");
   // Set by /auth/callback when an emailed link (confirmation, password
   // reset) could not be turned into a session — see src/lib/auth/callback.ts.
@@ -143,7 +147,7 @@ function LoginPageInner() {
                   {t('passwordLabel')}
                 </Label>
                 <Link
-                  href="/forgot-password"
+                  href={reauth ? "/forgot-password?reauth=1" : "/forgot-password"}
                   className="text-sm text-primary hover:text-primary/80"
                 >
                   {t('forgotPassword')}
@@ -173,11 +177,7 @@ function LoginPageInner() {
           <p className="mt-6 text-center text-sm text-muted-foreground">
             {t('noAccount')}{" "}
             <Link
-              href={
-                inviteToken
-                  ? `/signup?invite=${encodeURIComponent(inviteToken)}`
-                  : "/signup"
-              }
+              href={signupParams.size ? `/signup?${signupParams}` : "/signup"}
               className="text-primary hover:text-primary/80"
             >
               {t('createAccount')}
