@@ -2,17 +2,25 @@
 set -euo pipefail
 
 readonly bootstrap_sha=6d129defb52a9ec56f02c1890777ed293552912a
-readonly -a repositories=(studypak-wacrm nipars-wacrm srmc-wacrm)
+primary_repo="nipars-wacrm"
+if git ls-remote --exit-code "https://github.com/watimedu/shahid-wacrm.git" refs/heads/main >/dev/null 2>&1; then
+  primary_repo="shahid-wacrm"
+fi
+readonly -a repositories=(studypak-wacrm "$primary_repo" srmc-wacrm)
 readonly -a worker_files=(
   .github/scripts/run-broadcast-worker.sh
   .github/workflows/scheduled-broadcasts.yml
   src/lib/github-actions-oidc.ts
 )
-readonly target="${1:-}"
-case "$target" in
-  ""|studypak-wacrm|nipars-wacrm|srmc-wacrm) ;;
-  *) printf 'Unsupported CRM sync target: %s\n' "$target" >&2; exit 1 ;;
+readonly target_input="${1:-}"
+case "$target_input" in
+  ""|studypak-wacrm|nipars-wacrm|shahid-wacrm|srmc-wacrm) ;;
+  *) printf 'Unsupported CRM sync target: %s\n' "$target_input" >&2; exit 1 ;;
 esac
+target="$target_input"
+if [[ "$target" == "nipars-wacrm" || "$target" == "shahid-wacrm" ]]; then
+  target="$primary_repo"
+fi
 declare -a heads=() urls=() updates=()
 
 scratch=$(mktemp -d)
