@@ -94,7 +94,7 @@ export function Header({ onOpenSidebar }: HeaderProps) {
             </AvatarFallback>
           </Avatar>
           <span className="hidden text-sm font-medium text-foreground sm:inline">
-            {profile?.full_name ?? t("defaultUser")}
+            {profile?.full_name ?? profile?.email ?? t("defaultUser")}
           </span>
         </DropdownMenuTrigger>
         <DropdownMenuContent
@@ -105,7 +105,7 @@ export function Header({ onOpenSidebar }: HeaderProps) {
           <div className="px-2 py-1.5">
             <div className="flex min-w-0 items-center gap-2">
               <p className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-                {profile?.full_name ?? t("defaultUser")}
+                {profile?.full_name ?? profile?.email ?? t("defaultUser")}
               </p>
               <CrmRoleBadge
                 ownerLabel={t("roleOwner")}
