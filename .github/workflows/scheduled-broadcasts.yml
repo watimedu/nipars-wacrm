@@ -21,7 +21,6 @@ concurrency:
 jobs:
   drain:
     name: Send due campaigns
-    if: ${{ vars.BROADCAST_WORKER_URL != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 310
     steps:

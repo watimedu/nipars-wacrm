@@ -3,7 +3,7 @@ set -euo pipefail
 
 : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?GitHub OIDC token request token is missing}"
 : "${ACTIONS_ID_TOKEN_REQUEST_URL:?GitHub OIDC token request URL is missing}"
-: "${BROADCAST_WORKER_URL:?Set BROADCAST_WORKER_URL to the NIPARS HTTPS worker URL}"
+BROADCAST_WORKER_URL="${BROADCAST_WORKER_URL:-https://nipars-wacrm.vercel.app/api/broadcasts/worker}"
 
 token="$({
   curl --fail --silent --show-error \
