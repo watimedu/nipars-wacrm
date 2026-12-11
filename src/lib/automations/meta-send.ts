@@ -18,6 +18,7 @@ import {
 } from '@/lib/whatsapp/template-body'
 import { supabaseAdmin } from './admin-client'
 import { getT } from '@/lib/i18n/translate'
+import { assertContactSendable } from '@/lib/whatsapp/quality-guard'
 
 const t = getT('LibErrors')
 
@@ -115,6 +116,10 @@ type SendInput =
 
 async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: string }> {
   const db = supabaseAdmin()
+
+  // High Quality Guard: Ensure contact has not opted out or is undeliverable.
+  // This keeps Meta quality GREEN by preventing spam to opted-out users.
+  await assertContactSendable(db, input.accountId, input.contactId)
 
   // Scope the contact + config lookups by account_id, not user_id.
   // The engine uses the service-role client (bypassing RLS); without
