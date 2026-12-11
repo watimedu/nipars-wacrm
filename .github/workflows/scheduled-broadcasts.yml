@@ -4,9 +4,8 @@ on:
   push:
     branches: [main]
   schedule:
-    # Recovery only. GitHub cron can be delayed by hours, so the active job
-    # below supplies the one-minute cadence and hands off before timeout.
-    - cron: '17 0 * * *'
+    # Recovery safety net every 3 hours in case both active and standby runs are cancelled.
+    - cron: '17 */3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -22,7 +21,7 @@ jobs:
   drain:
     name: Send due campaigns
     runs-on: ubuntu-latest
-    timeout-minutes: 310
+    timeout-minutes: 135
     steps:
       - uses: actions/checkout@v7
 
@@ -31,11 +30,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BROADCAST_WORKER_URL: ${{ vars.BROADCAST_WORKER_URL }}
         run: |
+          handoff_queued=0
+          queue_successor() {
+            local pending
+            if pending="$(gh run list --workflow=scheduled-broadcasts.yml --branch=main --limit=10 --json databaseId,status --jq '[.[] | select((.databaseId | tostring) != "'"${GITHUB_RUN_ID}"'" and .status != "completed")] | length' 2>/dev/null)"; then
+              if [[ "${pending}" != "0" ]]; then
+                handoff_queued=1
+                return 0
+              fi
+            elif [[ "${1:-}" == "end" && "${handoff_queued}" == "1" ]]; then
+              return 0
+            fi
+            if gh workflow run scheduled-broadcasts.yml --ref main; then
+              handoff_queued=1
+            else
+              echo "::warning::Could not queue standby broadcast worker run."
+            fi
+          }
+
+          # Queue a standby run immediately so if this hosted runner loses
+          # communication mid-job, the standby run takes over right away.
+          queue_successor start
+
           consecutive_failures=0
           longest_failure_streak=0
           started=$SECONDS
           tick=0
-          while (( SECONDS - started < 18000 )); do
+          while (( SECONDS - started < 7200 )); do
             tick=$((tick + 1))
             next_tick=$((SECONDS + 60))
             if .github/scripts/run-broadcast-worker.sh; then
@@ -55,10 +76,7 @@ jobs:
             fi
           done
 
-          # workflow_dispatch events created by GITHUB_TOKEN are allowed to
-          # start a new run. It queues behind this run because concurrency is
-          # cancel-in-progress:false, creating a clean five-hour handoff.
-          gh workflow run scheduled-broadcasts.yml --ref main
+          queue_successor end
 
           # A recovered transient tick is a warning. Keep the job red
           # for a sustained outage or an unfinished recovery at handoff.
