@@ -4,6 +4,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   getDailyMessageCap,
   getWhatsAppDailyUsage,
+  getWhatsAppDailyUsageSnapshot,
 } from './broadcast-daily-cap';
 
 afterEach(() => vi.unstubAllEnvs());
@@ -34,6 +35,37 @@ describe('rolling WhatsApp cap configuration', () => {
     });
     expect(rpc).toHaveBeenCalledWith('get_whatsapp_portfolio_quota', {
       p_account_id: 'account-a', p_default_cap: 150,
+    });
+  });
+
+  it('reads next_slot_at from the snapshot RPC and falls back when missing', async () => {
+    const rpc = vi.fn().mockResolvedValueOnce({
+      data: [{ used: 240, cap: 240, remaining: 0, verified: true, meta_cap: 250, next_slot_at: '2026-12-12T04:00:00Z' }],
+      error: null,
+    });
+    const db = { rpc } as unknown as SupabaseClient;
+    await expect(getWhatsAppDailyUsageSnapshot(db, 'account-a')).resolves.toEqual({
+      used: 240,
+      cap: 240,
+      remaining: 0,
+      verified: true,
+      metaCap: 250,
+      nextSlotAt: '2026-12-12T04:00:00Z',
+    });
+
+    rpc
+      .mockResolvedValueOnce({ data: null, error: { code: 'PGRST202', message: 'not found' } })
+      .mockResolvedValueOnce({
+        data: [{ used: 240, cap: 240, remaining: 0, verified: false, meta_cap: null }],
+        error: null,
+      });
+    await expect(getWhatsAppDailyUsageSnapshot(db, 'account-a')).resolves.toEqual({
+      used: 240,
+      cap: 240,
+      remaining: 0,
+      verified: false,
+      metaCap: null,
+      nextSlotAt: null,
     });
   });
 });

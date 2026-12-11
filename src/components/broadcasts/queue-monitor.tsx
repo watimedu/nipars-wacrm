@@ -1,20 +1,25 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { Radio } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Clock3, Pause, Radio } from 'lucide-react';
 import { useFormatter, useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import { DeliveryQueueTabs } from '@/components/broadcasts/delivery-queue-tabs';
 import type { DeliveryPlan } from '@/lib/whatsapp/delivery-plan';
+import type { QueuePauseReason, QueueState } from '@/lib/whatsapp/queue-schedule';
 
-interface QueueStatus {
+export interface QueueStatus {
   counts: Record<
     'sent' | 'pending' | 'processing' | 'failed' | 'skipped_opt_out',
     number
   >;
   isPaused: boolean;
   isDelayedByRateLimit: boolean;
+  queueState?: QueueState;
+  pauseReason?: QueuePauseReason;
+  wakeAt?: string | null;
   nextResumeAt: string | null;
+  canSendNow?: boolean;
   rateLimitCode: number | null;
   rateLimitedFailed: number;
   dailyUsage?: { used: number; cap: number; remaining: number; verified: boolean; metaCap: number | null };
@@ -32,6 +37,7 @@ interface QueueMonitorProps {
   active: boolean;
   busy: boolean;
   onRetryRateLimited?: () => void;
+  onStatusChange?: (status: QueueStatus | null) => void;
 }
 
 export function QueueMonitor({
@@ -39,11 +45,16 @@ export function QueueMonitor({
   active,
   busy,
   onRetryRateLimited,
+  onStatusChange,
 }: QueueMonitorProps) {
   const t = useTranslations('Broadcasts.queue');
   const format = useFormatter();
   const [status, setStatus] = useState<QueueStatus | null>(null);
   const [unavailable, setUnavailable] = useState(false);
+  const onStatusChangeRef = useRef(onStatusChange);
+  useEffect(() => {
+    onStatusChangeRef.current = onStatusChange;
+  }, [onStatusChange]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -65,15 +76,25 @@ export function QueueMonitor({
         });
         if (!response.ok) throw new Error('Queue status unavailable');
         const snapshot = (await response.json()) as QueueStatus;
-        if (snapshot.isPaused || snapshot.isDelayedByRateLimit || snapshot.dailyUsage?.remaining === 0) {
+        if (
+          snapshot.isPaused ||
+          snapshot.queueState === 'sleeping' ||
+          snapshot.queueState === 'paused' ||
+          snapshot.isDelayedByRateLimit ||
+          snapshot.dailyUsage?.remaining === 0
+        ) {
           refreshAfterMs = 60_000;
         }
         if (!controller.signal.aborted) {
           setStatus(snapshot);
           setUnavailable(false);
+          onStatusChangeRef.current?.(snapshot);
         }
       } catch {
-        if (!controller.signal.aborted) setUnavailable(true);
+        if (!controller.signal.aborted) {
+          setUnavailable(true);
+          onStatusChangeRef.current?.(null);
+        }
         refreshAfterMs = 60_000;
       } finally {
         if (active && !controller.signal.aborted)
@@ -95,15 +116,22 @@ export function QueueMonitor({
     };
   }, [broadcastId, active]);
 
-  const retryTime = status?.nextResumeAt
-    ? format.dateTime(new Date(status.nextResumeAt), {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-      })
-    : null;
+  const formatDateTime = (iso: string | null | undefined) =>
+    iso
+      ? format.dateTime(new Date(iso), {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        })
+      : null;
+
+  const retryTime = formatDateTime(status?.nextResumeAt);
+  const wakeTime = formatDateTime(status?.wakeAt);
   const cooldown = status?.isDelayedByRateLimit && retryTime;
   const dailyUsage = status?.dailyUsage;
   const plan = status?.deliveryPlan;
+  const queueState = status?.queueState;
+  const isSleeping = queueState === 'sleeping';
+  const isWarmingUp = queueState === 'warming_up';
 
   return (
     <section
@@ -168,10 +196,52 @@ export function QueueMonitor({
                 );
               })}
             </dl>
-            {status.isPaused ? (
+            {status.isPaused || queueState === 'paused' ? (
               <p role="status" className="text-muted-foreground text-sm">
                 {t('paused')}
               </p>
+            ) : isSleeping ? (
+              <div
+                role="status"
+                className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-200"
+              >
+                <p className="flex items-center gap-1.5 font-medium">
+                  <Pause aria-hidden="true" className="size-3.5 shrink-0" />
+                  {t('sleepingTitle')}
+                </p>
+                {cooldown ? (
+                  <p className="text-xs opacity-90">
+                    {t('cooldown', {
+                      date: retryTime,
+                      code: status.rateLimitCode ?? '—',
+                    })}
+                  </p>
+                ) : (status.pauseReason === 'quota' || dailyUsage?.remaining === 0) ? (
+                  <p className="text-xs opacity-90">{t('dailyQuotaReached')}</p>
+                ) : null}
+                {wakeTime && retryTime ? (
+                  <p className="text-xs">
+                    {t('wakeSchedule', { wakeTime, resumeTime: retryTime })}
+                  </p>
+                ) : retryTime ? (
+                  <p className="text-xs">{t('nextRetry', { date: retryTime })}</p>
+                ) : null}
+              </div>
+            ) : isWarmingUp ? (
+              <div
+                role="status"
+                className="space-y-1 rounded-lg border border-blue-500/30 bg-blue-500/10 p-3 text-sm text-blue-800 dark:text-blue-200"
+              >
+                <p className="flex items-center gap-1.5 font-medium">
+                  <Clock3 aria-hidden="true" className="size-3.5 shrink-0" />
+                  {t('warmingUpTitle')}
+                </p>
+                <p className="text-xs">
+                  {retryTime
+                    ? t('warmingUpSchedule', { resumeTime: retryTime })
+                    : t('warmingUpGeneric')}
+                </p>
+              </div>
             ) : cooldown ? (
               <p
                 role="status"

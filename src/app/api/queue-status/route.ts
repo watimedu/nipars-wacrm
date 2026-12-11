@@ -3,9 +3,10 @@ import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { supabaseServiceRole } from '@/lib/supabase/admin';
 import { isSendingPaused } from '@/lib/whatsapp/broadcast-queue';
-import { getWhatsAppDailyUsage } from '@/lib/whatsapp/broadcast-daily-cap';
+import { getWhatsAppDailyUsageSnapshot } from '@/lib/whatsapp/broadcast-daily-cap';
 import { loadDeliveryPlans } from '@/lib/whatsapp/delivery-forecast';
 import { EMPTY_DELIVERY_PLAN } from '@/lib/whatsapp/delivery-plan';
+import { computeQueueSchedule } from '@/lib/whatsapp/queue-schedule';
 import { POST as nudgeQueue } from '@/app/api/whatsapp/broadcast/[id]/queue/route';
 import { POST as retryQueue } from '@/app/api/whatsapp/broadcast/[id]/resume/route';
 
@@ -88,7 +89,7 @@ export async function GET(request: Request) {
         .eq('account_id', accountId)
         .gt('cooldown_until', now)
         .maybeSingle(),
-      getWhatsAppDailyUsage(admin, accountId),
+      getWhatsAppDailyUsageSnapshot(admin, accountId),
       loadDeliveryPlans(admin).catch(() => null),
     ]);
     for (const result of [
@@ -103,42 +104,56 @@ export async function GET(request: Request) {
       if (result.error) throw result.error;
     }
 
+    const nowMs = Date.parse(now);
     const skippedCount = skipped.count ?? 0;
     const cancelled = campaign.status === 'cancelled';
     const paused = campaign.status === 'paused';
     const pendingCount = cancelled ? 0 : (pending.count ?? 0);
+    const processingCount = cancelled ? 0 : (processing.count ?? 0);
     const rateLimitedFailedCount = cancelled || paused ? 0 : (rateLimitedFailed.count ?? 0);
     const cooldown =
-      !paused && (pendingCount > 0 || rateLimitedFailedCount > 0)
+      !cancelled && !paused && (pendingCount > 0 || rateLimitedFailedCount > 0)
         ? (sender.data?.cooldown_until ?? null)
         : null;
     const earliestPending = cancelled || paused ? null : delayed.data?.next_retry_at;
-    const nextRetry =
-      earliestPending && Date.parse(earliestPending) > Date.parse(now)
-        ? earliestPending
-        : null;
-    const nextResumeAt =
-      cooldown && nextRetry
-        ? Date.parse(cooldown) > Date.parse(nextRetry)
-          ? cooldown
-          : nextRetry
-        : (cooldown ?? nextRetry);
+    const deliveryPlan = deliveryPlans ? (deliveryPlans.campaigns.get(id) ?? EMPTY_DELIVERY_PLAN) : null;
+    const forecastNextStartAt =
+      deliveryPlan?.days.find((day) => Date.parse(day.startsAt) > nowMs)?.startsAt ?? null;
+    const schedule = computeQueueSchedule({
+      nowMs,
+      campaignStatus: campaign.status,
+      scheduledAt: campaign.scheduled_at,
+      pendingCount,
+      processingCount,
+      isGloballyPaused: isSendingPaused(),
+      cooldownUntil: cooldown,
+      nextRetryAt: earliestPending ?? null,
+      dailyRemaining: dailyUsage.remaining,
+      nextSlotAt: dailyUsage.nextSlotAt,
+      forecastNextStartAt,
+    });
+    const { nextSlotAt: _nextSlotAt, ...publicDailyUsage } = dailyUsage;
+    void _nextSlotAt;
     return NextResponse.json(
       {
         counts: {
           sent: campaign.sent_count,
           pending: pendingCount,
-          processing: cancelled ? 0 : (processing.count ?? 0),
+          processing: processingCount,
           failed: Math.max(0, campaign.failed_count - skippedCount),
           skipped_opt_out: skippedCount,
         },
         isPaused: isSendingPaused() || paused,
         isDelayedByRateLimit: Boolean(cooldown),
-        nextResumeAt,
+        queueState: schedule.queueState,
+        pauseReason: schedule.pauseReason,
+        wakeAt: schedule.wakeAt,
+        nextResumeAt: schedule.nextResumeAt,
+        canSendNow: schedule.canSendNow,
         rateLimitCode: cooldown ? (sender.data?.rate_limit_code ?? null) : null,
         rateLimitedFailed: rateLimitedFailedCount,
-        dailyUsage,
-        deliveryPlan: deliveryPlans ? (deliveryPlans.campaigns.get(id) ?? EMPTY_DELIVERY_PLAN) : null,
+        dailyUsage: publicDailyUsage,
+        deliveryPlan,
         recentErrors: recent.data ?? [],
       },
       { headers: { 'Cache-Control': 'no-store' } }

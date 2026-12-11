@@ -17,14 +17,22 @@ import { Radio, Plus, Loader2 } from 'lucide-react';
 import { useCan } from '@/hooks/use-can';
 import { GatedButton } from '@/components/ui/gated-button';
 import { getBroadcastStatus } from '@/lib/broadcast-status';
+import { WORKER_WAKE_LEAD_MS, type QueueState } from '@/lib/whatsapp/queue-schedule';
 import { useTranslations } from 'next-intl';
 
+interface QueueSummary {
+  queueState?: QueueState;
+  wakeAt?: string | null;
+  nextResumeAt?: string | null;
+  isPaused?: boolean;
+}
+
 /**
- * Poll cadence while any broadcast is sending. Kept modest so we don't
- * beat on Supabase — the aggregate trigger in migration 003 keeps
- * counts consistent; we just need to surface the freshest snapshot.
+ * Poll cadence while any broadcast is actively sending. Slows down to
+ * 60 s when open broadcasts are sleeping/paused so we don't beat on Supabase.
  */
 const POLL_INTERVAL_MS = 5_000;
+const SLEEPING_POLL_INTERVAL_MS = 60_000;
 
 function percent(numerator: number, denominator: number): number {
   if (!denominator) return 0;
@@ -64,6 +72,7 @@ export default function BroadcastsPage() {
   const tGate = useTranslations('GatedButton');
   const canCreate = useCan('send-messages');
   const [broadcasts, setBroadcasts] = useState<Broadcast[]>([]);
+  const [queueStatuses, setQueueStatuses] = useState<Record<string, QueueSummary>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -79,7 +88,33 @@ export default function BroadcastsPage() {
         .order('created_at', { ascending: false });
 
       if (fetchError) throw fetchError;
-      setBroadcasts(data ?? []);
+      const rows = data ?? [];
+      setBroadcasts(rows);
+
+      const sendingRows = rows.filter((b) => b.status === 'sending').slice(0, 10);
+      if (sendingRows.length === 0) {
+        setQueueStatuses({});
+      } else {
+        const entries = await Promise.all(
+          sendingRows.map(async (row) => {
+            try {
+              const res = await fetch(
+                `/api/queue-status?${new URLSearchParams({ broadcastId: row.id })}`,
+              );
+              if (!res.ok) return null;
+              const snapshot = (await res.json()) as QueueSummary;
+              return [row.id, snapshot] as const;
+            } catch {
+              return null;
+            }
+          }),
+        );
+        const next: Record<string, QueueSummary> = {};
+        for (const entry of entries) {
+          if (entry) next[entry[0]] = entry[1];
+        }
+        setQueueStatuses(next);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : t('errorLoad'));
     } finally {
@@ -95,11 +130,27 @@ export default function BroadcastsPage() {
     () => broadcasts.some((b) => b.status === 'sending'),
     [broadcasts],
   );
+  const anyActivelySending = useMemo(
+    () =>
+      broadcasts.some((b) => {
+        if (b.status !== 'sending') return false;
+        const qs = queueStatuses[b.id];
+        if (!qs) return true;
+        return (
+          !qs.isPaused &&
+          qs.queueState !== 'sleeping' &&
+          qs.queueState !== 'paused' &&
+          qs.queueState !== 'warming_up'
+        );
+      }),
+    [broadcasts, queueStatuses],
+  );
+  const pollIntervalMs = anyActivelySending ? POLL_INTERVAL_MS : SLEEPING_POLL_INTERVAL_MS;
 
   useEffect(() => {
     function startPolling() {
       if (pollTimer.current) return;
-      pollTimer.current = setInterval(fetchBroadcasts, POLL_INTERVAL_MS);
+      pollTimer.current = setInterval(fetchBroadcasts, pollIntervalMs);
     }
     function stopPolling() {
       if (!pollTimer.current) return;
@@ -130,7 +181,7 @@ export default function BroadcastsPage() {
       stopPolling();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [anySending]);
+  }, [anySending, pollIntervalMs]);
 
   if (loading) {
     return (
@@ -154,8 +205,8 @@ export default function BroadcastsPage() {
   return (
     <div className="space-y-6">
       {/* Top indeterminate progress bar: only visible while a broadcast
-          is mid-send. Pure CSS animation so no extra deps. */}
-      {anySending && (
+          is actively mid-send (not sleeping/paused). Pure CSS animation so no extra deps. */}
+      {anyActivelySending && (
         <div
           role="progressbar"
           aria-label={t('broadcastInProgress')}
@@ -234,7 +285,35 @@ export default function BroadcastsPage() {
             </TableHeader>
             <TableBody>
               {broadcasts.map((broadcast) => {
-                const status = getBroadcastStatus(broadcast.status);
+                const baseStatus = getBroadcastStatus(broadcast.status);
+                const qs = broadcast.status === 'sending' ? queueStatuses[broadcast.id] : undefined;
+                const isQueuePaused =
+                  broadcast.status === 'sending' &&
+                  (qs?.queueState === 'sleeping' ||
+                    qs?.queueState === 'paused' ||
+                    Boolean(qs?.isPaused));
+                const isQueueWarming =
+                  broadcast.status === 'sending' && qs?.queueState === 'warming_up';
+                const status = isQueuePaused
+                  ? getBroadcastStatus('paused')
+                  : isQueueWarming
+                    ? {
+                        label: 'warmingUp',
+                        classes: 'bg-blue-500/10 text-blue-400 border-blue-500/20',
+                        pulse: false,
+                      }
+                    : baseStatus;
+                const formatCompact = (iso: string) =>
+                  new Date(iso).toLocaleString(undefined, {
+                    day: 'numeric',
+                    month: 'short',
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  });
+                const scheduledWakeIso =
+                  broadcast.status === 'scheduled' && broadcast.scheduled_at
+                    ? new Date(Date.parse(broadcast.scheduled_at) - WORKER_WAKE_LEAD_MS).toISOString()
+                    : null;
                 return (
                   <TableRow
                     key={broadcast.id}
@@ -276,13 +355,31 @@ export default function BroadcastsPage() {
                         )}
                         {tStatus(status.label)}
                       </span>
+                      {isQueuePaused && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {qs?.nextResumeAt && qs?.wakeAt
+                            ? t('pausedUntil', {
+                                resumeTime: formatCompact(qs.nextResumeAt),
+                                wakeTime: formatCompact(qs.wakeAt),
+                              })
+                            : qs?.nextResumeAt
+                              ? t('resumesAt', { time: formatCompact(qs.nextResumeAt) })
+                              : t('pausedWaiting')}
+                        </p>
+                      )}
+                      {isQueueWarming && qs?.nextResumeAt && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {t('resumesAt', { time: formatCompact(qs.nextResumeAt) })}
+                        </p>
+                      )}
                       {broadcast.status === 'scheduled' && broadcast.scheduled_at && (
                         <p className="mt-1 text-xs text-muted-foreground">
                           {t('scheduledFor', {
-                            time: new Date(broadcast.scheduled_at).toLocaleString(undefined, {
-                              day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
-                            }),
+                            time: formatCompact(broadcast.scheduled_at),
                           })}
+                          {scheduledWakeIso
+                            ? ` · ${t('wakesAt', { time: formatCompact(scheduledWakeIso) })}`
+                            : ''}
                         </p>
                       )}
                     </TableCell>

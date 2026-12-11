@@ -40,7 +40,8 @@ import {
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { SCHEDULE_MIN_LEAD_MS, checkScheduledAt } from '@/lib/broadcast-schedule';
-import { QueueMonitor } from '@/components/broadcasts/queue-monitor';
+import { QueueMonitor, type QueueStatus } from '@/components/broadcasts/queue-monitor';
+import { WORKER_WAKE_LEAD_MS } from '@/lib/whatsapp/queue-schedule';
 import { useAuth } from '@/hooks/use-auth';
 
 /** Local "YYYY-MM-DDTHH:mm" for a datetime-local input. */
@@ -54,7 +55,7 @@ import {
   getBroadcastStatus,
   getRecipientStatus,
 } from '@/lib/broadcast-status';
-import { useTranslations } from 'next-intl';
+import { useFormatter, useTranslations } from 'next-intl';
 
 interface StatCardProps {
   label: string;
@@ -180,10 +181,12 @@ export default function BroadcastDetailPage() {
   const t = useTranslations('Broadcasts.detail');
   const tStatus = useTranslations('Broadcasts.status');
   const tControl = useTranslations('Broadcasts.detail.controls');
+  const format = useFormatter();
   const broadcastId = params.id as string;
   const { canSendMessages } = useAuth();
 
   const [broadcast, setBroadcast] = useState<Broadcast | null>(null);
+  const [queueStatus, setQueueStatus] = useState<QueueStatus | null>(null);
   const [recipients, setRecipients] = useState<RecipientListRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -247,10 +250,15 @@ export default function BroadcastDetailPage() {
   const isSending = broadcast?.status === 'sending' || broadcast?.status === 'scheduled';
   const cancelled = broadcast?.status === 'cancelled';
   const paused = broadcast?.status === 'paused';
+  const isQueueSleeping =
+    broadcast?.status === 'sending' &&
+    (queueStatus?.queueState === 'sleeping' ||
+      queueStatus?.queueState === 'paused' ||
+      Boolean(queueStatus?.isPaused));
   const watchProgress = isSending || Boolean((cancelled || paused) && broadcast?.delivery_locked_at);
   useEffect(() => {
     if (!watchProgress) return;
-    const interval = isSending ? 20_000 : 5_000;
+    const interval = isSending ? (isQueueSleeping ? 60_000 : 20_000) : 5_000;
     const stopAt = isSending ? Infinity : Date.now() + 25_000;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -266,7 +274,7 @@ export default function BroadcastDetailPage() {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [watchProgress, isSending, fetchData]);
+  }, [watchProgress, isSending, isQueueSleeping, fetchData]);
 
   const filteredRecipients = useMemo(
     () =>
@@ -465,6 +473,35 @@ export default function BroadcastDetailPage() {
   // still pending and nothing left to move them. Name that state rather
   // than leaving a permanently pulsing "sending" badge.
   const isStalled = broadcast.status === 'sending' && pendingCount > 0;
+  const queueState = queueStatus?.queueState;
+  const isAutoPaused =
+    broadcast.status === 'sending' &&
+    pendingCount > 0 &&
+    (queueState === 'sleeping' ||
+      queueState === 'paused' ||
+      Boolean(queueStatus?.isPaused) ||
+      Boolean(queueStatus?.isDelayedByRateLimit) ||
+      queueStatus?.dailyUsage?.remaining === 0);
+  const isWarmingUp = broadcast.status === 'sending' && pendingCount > 0 && queueState === 'warming_up';
+  const canTriggerSendNow = pendingCount > 0 && queueStatus?.canSendNow === true;
+  const formatShortDateTime = (iso: string | null | undefined) =>
+    iso
+      ? format.dateTime(new Date(iso), { dateStyle: 'medium', timeStyle: 'short' })
+      : null;
+  const queueResumeTime = formatShortDateTime(queueStatus?.nextResumeAt);
+  const queueWakeTime = formatShortDateTime(queueStatus?.wakeAt);
+  const scheduledWakeTime =
+    broadcast.status === 'scheduled' && broadcast.scheduled_at
+      ? formatShortDateTime(
+          queueStatus?.wakeAt ??
+            new Date(Date.parse(broadcast.scheduled_at) - WORKER_WAKE_LEAD_MS).toISOString(),
+        )
+      : null;
+  const headerStatus = isAutoPaused
+    ? { classes: getBroadcastStatus('paused').classes, label: tStatus('paused') }
+    : isWarmingUp
+      ? { classes: 'bg-blue-500/10 text-blue-400 border-blue-500/20', label: tStatus('warmingUp') }
+      : { classes: status.classes, label: tStatus(status.label) };
 
   const funnelSteps: FunnelStep[] = [
     { label: t('stats.sent'), value: broadcast.sent_count, color: 'bg-primary' },
@@ -490,9 +527,9 @@ export default function BroadcastDetailPage() {
             <div className="flex items-center gap-3">
               <h1 className="text-2xl font-bold text-foreground">{broadcast.name}</h1>
               <span
-                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${status.classes}`}
+                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${headerStatus.classes}`}
               >
-                {tStatus(status.label)}
+                {headerStatus.label}
               </span>
             </div>
             <div className="mt-1 flex items-center gap-3 text-sm text-muted-foreground">
@@ -591,6 +628,13 @@ export default function BroadcastDetailPage() {
               <p className="mt-0.5 text-muted-foreground">
                 {t('scheduledHint', { count: broadcast.total_recipients })}
               </p>
+              {scheduledWakeTime && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {queueState === 'warming_up'
+                    ? t('scheduledWarmingUpNote')
+                    : t('scheduledWakeNote', { wakeTime: scheduledWakeTime })}
+                </p>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -681,20 +725,56 @@ export default function BroadcastDetailPage() {
       {/* Resume / retry (issue #472). Only rendered when there is
           actually something outstanding — not for a scheduled campaign,
           whose recipients are pending until its time comes. */}
-      {canSendMessages && !paused && !cancelled && broadcast.status !== 'draft' && broadcast.status !== 'scheduled' && (pendingCount > 0 || retryableCount > 0) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
+      {canSendMessages && !paused && !cancelled && broadcast.status !== 'draft' && broadcast.status !== 'scheduled' && (isAutoPaused || isWarmingUp || canTriggerSendNow || retryableCount > 0) && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${
+            isAutoPaused
+              ? 'border-amber-500/30 bg-amber-500/5'
+              : isWarmingUp
+                ? 'border-blue-500/30 bg-blue-500/5'
+                : 'border-border bg-card'
+          }`}
+        >
           <div className="text-sm">
-            <p className="font-medium text-foreground">
-              {isStalled ? t('queueSendingTitle') : t('resumeTitle')}
+            <p className="flex items-center gap-1.5 font-medium text-foreground">
+              {isAutoPaused && <Pause className="h-4 w-4 text-amber-500" />}
+              {isWarmingUp && <Clock className="h-4 w-4 text-blue-400" />}
+              {isAutoPaused
+                ? t('queuePausedTitle')
+                : isWarmingUp
+                  ? t('queueWarmingUpTitle')
+                  : isStalled
+                    ? t('queueSendingTitle')
+                    : t('resumeTitle')}
             </p>
             <p className="mt-0.5 text-muted-foreground">
-              {isStalled
-                ? t('queueSendingHint', { count: pendingCount })
-                : t('resumeHint', { count: retryableCount })}
+              {isAutoPaused
+                ? queueWakeTime && queueResumeTime
+                  ? t('queuePausedScheduleHint', {
+                      count: pendingCount,
+                      wakeTime: queueWakeTime,
+                      resumeTime: queueResumeTime,
+                    })
+                  : queueResumeTime
+                    ? t('queuePausedResumeHint', {
+                        count: pendingCount,
+                        resumeTime: queueResumeTime,
+                      })
+                    : t('queuePausedGenericHint', { count: pendingCount })
+                : isWarmingUp
+                  ? queueResumeTime
+                    ? t('queueWarmingUpHint', {
+                        count: pendingCount,
+                        resumeTime: queueResumeTime,
+                      })
+                    : t('queuePausedGenericHint', { count: pendingCount })
+                  : isStalled
+                    ? t('queueSendingHint', { count: pendingCount })
+                    : t('resumeHint', { count: retryableCount })}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {pendingCount > 0 && (
+            {canTriggerSendNow && (
               <Button
                 size="sm"
                 onClick={() => handleResume('pending')}
@@ -729,8 +809,14 @@ export default function BroadcastDetailPage() {
       )}
 
       {broadcast.status !== 'draft' && !cancelled && (
-        <QueueMonitor key={`${broadcastId}:${paused}`} broadcastId={broadcastId} active={isSending} busy={actionBusy || confirmAction !== null}
-          onRetryRateLimited={canSendMessages && !paused && broadcast.status !== 'scheduled' ? () => void handleResume('rate_limited') : undefined} />
+        <QueueMonitor
+          key={`${broadcastId}:${paused}`}
+          broadcastId={broadcastId}
+          active={isSending}
+          busy={actionBusy || confirmAction !== null}
+          onStatusChange={setQueueStatus}
+          onRetryRateLimited={canSendMessages && !paused && broadcast.status !== 'scheduled' ? () => void handleResume('rate_limited') : undefined}
+        />
       )}
 
       {/* Stats — 6 cards: Total / Sent / Delivered / Read / Replied / Failed */}
