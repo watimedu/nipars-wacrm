@@ -5,7 +5,7 @@
 import { NextResponse } from "next/server";
 
 import { generateDirectLoginLink } from "@/lib/admin/direct-login";
-import { toErrorResponse } from "@/lib/auth/account";
+import { ForbiddenError, toErrorResponse } from "@/lib/auth/account";
 import { requirePlatformAdmin } from "@/lib/auth/platform-admin";
 import { getT } from "@/lib/i18n/translate";
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit";
@@ -13,10 +13,13 @@ import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit
 const t = getT("Api.adminColleges");
 
 export async function POST(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    if (request.headers.get("x-requested-with") !== "StudyPak") {
+      throw new ForbiddenError();
+    }
     const { admin, userId } = await requirePlatformAdmin();
     const limit = checkRateLimit(`admin:collegeDirectLogin:${userId}`, RATE_LIMITS.adminAction);
     if (!limit.success) return rateLimitResponse(limit);

@@ -9,12 +9,14 @@ const DEFAULT_ALLOWED_AUDIENCES = [
   'shahid-broadcast-worker',
   'nipars-broadcast-worker',
   'studypak-broadcast-worker',
+  'srmc-broadcast-worker',
 ] as const;
 
 const DEFAULT_ALLOWED_REPOSITORIES = [
   'watimedu/shahid-wacrm',
   'watimedu/nipars-wacrm',
   'watimedu/studypak-wacrm',
+  'watimedu/srmc-wacrm',
 ] as const;
 
 function parseCsvEnv(value: string | undefined): string[] {

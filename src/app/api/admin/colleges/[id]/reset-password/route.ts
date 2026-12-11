@@ -6,17 +6,20 @@
 import { NextResponse } from "next/server";
 
 import { requirePlatformAdmin } from "@/lib/auth/platform-admin";
-import { toErrorResponse } from "@/lib/auth/account";
+import { ForbiddenError, toErrorResponse } from "@/lib/auth/account";
 import { generateTempPassword } from "@/lib/admin/colleges";
 import { getT } from "@/lib/i18n/translate";
 
 const t = getT("Api.adminColleges");
 
 export async function POST(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    if (request.headers.get("x-requested-with") !== "StudyPak") {
+      throw new ForbiddenError();
+    }
     const { admin, userId } = await requirePlatformAdmin();
     const { id } = await params;
 
