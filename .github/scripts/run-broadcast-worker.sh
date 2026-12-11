@@ -4,7 +4,7 @@ set -euo pipefail
 : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?GitHub OIDC token request token is missing}"
 : "${ACTIONS_ID_TOKEN_REQUEST_URL:?GitHub OIDC token request URL is missing}"
 
-DEFAULT_WORKER_URLS="https://nipars-wacrm.vercel.app/api/broadcasts/worker https://studypak.vercel.app/api/broadcasts/worker"
+DEFAULT_WORKER_URLS="https://nipars.vercel.app/api/broadcasts/worker https://studypak.vercel.app/api/broadcasts/worker"
 RAW_URLS="${BROADCAST_WORKER_URLS:-${BROADCAST_WORKER_URL:-$DEFAULT_WORKER_URLS}}"
 
 token="$({
