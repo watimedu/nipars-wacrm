@@ -6,6 +6,8 @@ readonly -a repositories=(shahid-wacrm srmc-wacrm)
 readonly -a worker_files=(
   .github/scripts/run-broadcast-worker.sh
   .github/workflows/scheduled-broadcasts.yml
+  src/lib/github-actions-oidc.ts
+  src/lib/github-actions-oidc.test.ts
 )
 readonly target_input="${1:-}"
 case "$target_input" in
