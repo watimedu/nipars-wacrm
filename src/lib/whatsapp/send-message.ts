@@ -49,6 +49,7 @@ import {
   templateContentText,
   templateHeaderMediaUrl,
 } from '@/lib/whatsapp/template-body';
+import { assertContactSendable } from '@/lib/whatsapp/quality-guard';
 
 export const MEDIA_KINDS = ['image', 'video', 'document', 'audio'] as const;
 export const VALID_MESSAGE_TYPES = [
@@ -240,6 +241,20 @@ export async function sendMessageToConversation(
   }
 
   const contact = conversation.contact;
+
+  // High Quality Guard: Ensure contact has not opted out or is undeliverable.
+  // This keeps Meta quality GREEN by preventing spam/unwanted sends.
+  if (contact?.id) {
+    try {
+      await assertContactSendable(db, accountId, contact.id);
+    } catch (err) {
+      throw new SendMessageError(
+        'quality_guard_blocked',
+        err instanceof Error ? err.message : 'Message blocked by Quality Guard',
+        400
+      );
+    }
+  }
 
   // A contact is addressable by phone number OR by business-scoped user
   // ID. Meta withholds the phone number for a customer who has adopted
