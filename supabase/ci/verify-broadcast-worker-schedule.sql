@@ -1,5 +1,5 @@
-BEGIN;
-
+-- Supabase CLI prepares this file as a single statement. The exception
+-- handler rolls back the test fixtures without hiding assertion failures.
 DO $$
 DECLARE
   owner_id UUID := gen_random_uuid();
@@ -86,6 +86,8 @@ BEGIN
   IF plan->>'wakeAt' IS NOT NULL OR plan->'broadcastIds' IS DISTINCT FROM '[]'::JSONB THEN
     RAISE EXCEPTION 'Paused campaigns should not wake the queue: %', plan;
   END IF;
-END $$;
 
-ROLLBACK;
+  RAISE SQLSTATE 'BW001';
+EXCEPTION WHEN SQLSTATE 'BW001' THEN
+  NULL;
+END $$;
