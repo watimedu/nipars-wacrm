@@ -5,6 +5,7 @@ import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder'
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body'
+import { getOutboundQualityHold, QUALITY_HOLD_MESSAGES } from '@/lib/whatsapp/outbound-quality'
 import {
   sanitizePhoneForMeta,
   isValidE164,
@@ -164,6 +165,10 @@ export async function POST(request: Request) {
       )
     }
     const templateRow = resolvedTemplate.row
+    const qualityHold = await getOutboundQualityHold(config.phone_number_id, accessToken, templateRow, true)
+    if (qualityHold) {
+      return NextResponse.json({ error: QUALITY_HOLD_MESSAGES[qualityHold] }, { status: 409 })
+    }
 
     const results: BroadcastResult[] = []
     let sentCount = 0

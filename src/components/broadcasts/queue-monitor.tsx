@@ -198,7 +198,7 @@ export function QueueMonitor({
             </dl>
             {status.isPaused || queueState === 'paused' ? (
               <p role="status" className="text-muted-foreground text-sm">
-                {t('paused')}
+                {status.pauseReason === 'quality' ? t('qualityHold') : t('paused')}
               </p>
             ) : isSleeping ? (
               <div

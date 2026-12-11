@@ -22,6 +22,12 @@ function baseInput(overrides: Partial<Parameters<typeof computeQueueSchedule>[0]
 }
 
 describe('computeQueueSchedule', () => {
+  it('shows a quality hold without promising an estimated resume time', () => {
+    expect(computeQueueSchedule(baseInput({ isQualityHeld: true }))).toEqual({
+      queueState: 'paused', pauseReason: 'quality', nextResumeAt: null, wakeAt: null, canSendNow: false,
+    });
+  });
+
   it('marks an eligible sending campaign active and allows Send now', () => {
     expect(computeQueueSchedule(baseInput())).toEqual({
       queueState: 'active',

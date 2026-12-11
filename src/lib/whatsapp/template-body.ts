@@ -93,7 +93,8 @@ export async function resolveTemplateRow(
   db: SupabaseClient,
   accountId: string,
   templateName: string,
-  requestedLanguage?: string | null
+  requestedLanguage?: string | null,
+  options: { loadHeaderMedia?: boolean } = {},
 ): Promise<ResolvedTemplate> {
   const { data } = await db
     .from('message_templates')
@@ -147,7 +148,7 @@ export async function resolveTemplateRow(
   return {
     // A synced media-header template gets its approved sample copied
     // into storage here, so every send path has a link to send.
-    row: await ensureTemplateHeaderMedia(chosen),
+    row: options.loadHeaderMedia === false ? chosen : await ensureTemplateHeaderMedia(chosen),
     malformed: false,
     language: requestedLanguage || chosen.language || 'en_US',
   };

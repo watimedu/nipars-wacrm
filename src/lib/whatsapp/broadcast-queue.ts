@@ -41,6 +41,8 @@ import {
 } from '@/lib/whatsapp/phone-utils';
 import { getDailyMessageCap } from '@/lib/whatsapp/broadcast-daily-cap';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
+import { ensureTemplateHeaderMedia } from '@/lib/whatsapp/template-header-media';
+import { getOutboundQualityHold, type QualityHold } from '@/lib/whatsapp/outbound-quality';
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder';
 import { finalizeBroadcastStatus } from '@/lib/whatsapp/broadcast-core';
 
@@ -99,7 +101,8 @@ export interface QueueDeps {
 export interface DrainResult {
   broadcastId: string;
   accountId?: string;
-  skipped?: 'locked' | 'not_due' | 'paused' | 'not_configured' | 'sender_unavailable';
+  skipped?: 'locked' | 'not_due' | 'paused' | 'not_configured' | 'sender_unavailable' | 'quality_hold';
+  qualityHold?: QualityHold;
   sent: number;
   claimed: number;
   failed: number;
@@ -217,31 +220,48 @@ export async function drainBroadcast(
   };
 
   if (isSendingPaused()) return { ...result, skipped: 'paused' };
+  const { data: broadcast, error: bcErr } = await db
+    .from('broadcasts')
+    .select('id, account_id, status, scheduled_at, template_name, template_language, send_params')
+    .eq('id', broadcastId)
+    .maybeSingle();
+  if (bcErr || !broadcast) throw new Error(`broadcast ${broadcastId} not loadable`);
+  result.accountId = broadcast.account_id;
+  if (broadcast.status === 'scheduled') {
+    if (broadcast.scheduled_at && Date.parse(broadcast.scheduled_at) > now()) {
+      return { ...result, skipped: 'not_due' };
+    }
+  } else if (broadcast.status !== 'sending') {
+    return { ...result, skipped: 'not_due', finished: true };
+  }
+
+  const { data: config } = await db
+    .from('whatsapp_config')
+    .select('phone_number_id, access_token')
+    .eq('account_id', broadcast.account_id)
+    .maybeSingle();
+  if (!config) return { ...result, skipped: 'not_configured' };
+  const accessToken = decrypt(config.access_token);
+  const resolved = await resolveTemplateRow(db, broadcast.account_id, broadcast.template_name, broadcast.template_language, { loadHeaderMedia: false });
+  if (resolved.malformed) return { ...result, skipped: 'not_configured' };
+  // Check before leasing or updating any rows so a quality hold leaves the queue intact.
+  const qualityHold = await getOutboundQualityHold(config.phone_number_id, accessToken, resolved.row, true);
+  if (qualityHold) return { ...result, skipped: 'quality_hold', qualityHold };
+  if (now() >= deadlineMs) return result;
   if (!(await claimQueueLease(db, broadcastId, now()))) return { ...result, skipped: 'locked' };
 
   let senderAccount: string | null = null;
   let senderUpdate: SenderUpdate | null = null;
   const senderToken = randomUUID();
   try {
-    const { data: broadcast, error: bcErr } = await db
-      .from('broadcasts')
-      .select('id, account_id, status, scheduled_at, template_name, template_language, send_params')
-      .eq('id', broadcastId)
-      .maybeSingle();
-    if (bcErr || !broadcast) throw new Error(`broadcast ${broadcastId} not loadable`);
-    result.accountId = broadcast.account_id;
     if (broadcast.status === 'scheduled') {
-      if (broadcast.scheduled_at && Date.parse(broadcast.scheduled_at) > now()) {
-        return { ...result, skipped: 'not_due' };
-      }
       const transition = db.from('broadcasts').update({ status: 'sending' })
         .eq('id', broadcastId).eq('status', 'scheduled');
       if (broadcast.scheduled_at) transition.eq('scheduled_at', broadcast.scheduled_at);
+      else transition.is('scheduled_at', null);
       const { data, error } = await transition.select('id');
       if (error) throw new Error(`scheduled broadcast transition failed: ${error.message}`);
       if (!data?.length) return { ...result, skipped: 'not_due' };
-    } else if (broadcast.status !== 'sending') {
-      return { ...result, skipped: 'not_due', finished: true };
     }
 
     const { data: sender, error: senderError } = await db.rpc('claim_broadcast_queue_sender', {
@@ -266,17 +286,7 @@ export async function drainBroadcast(
     if (interruptedError) throw new Error(`recipient recovery failed: ${interruptedError.message}`);
     result.recoveredInterrupted = interrupted?.length ?? 0;
 
-    const { data: config } = await db
-      .from('whatsapp_config')
-      .select('phone_number_id, access_token')
-      .eq('account_id', broadcast.account_id)
-      .maybeSingle();
-    if (!config) return { ...result, skipped: 'not_configured' };
-    const accessToken = decrypt(config.access_token);
-    const resolved = await resolveTemplateRow(db, broadcast.account_id, broadcast.template_name, broadcast.template_language);
-    // A malformed local template row would fail every recipient the same
-    // way — leave them pending until it's repaired (Settings → Sync).
-    if (resolved.malformed) return { ...result, skipped: 'not_configured' };
+    const template = resolved.row ? await ensureTemplateHeaderMedia(resolved.row) : undefined;
     const messageParams = (broadcast.send_params ?? undefined) as SendTimeParams | undefined;
 
     const pacingMs = Math.ceil(1000 / sendRatePerSecond());
@@ -358,7 +368,7 @@ export async function drainBroadcast(
             to: phone,
             templateName: broadcast.template_name,
             language: resolved.language,
-            template: resolved.row ?? undefined,
+            template,
             params,
             messageParams,
             signal,

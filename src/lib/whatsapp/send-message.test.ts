@@ -168,6 +168,7 @@ const sendTemplateMessage = vi.fn(async () => ({ messageId: 'wamid.1' }));
 // which `interactive.ts` needs for the payload validation covered above.
 vi.mock('@/lib/whatsapp/meta-api', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  getPhoneNumberQuality: vi.fn(async () => 'GREEN'),
   sendTextMessage: vi.fn(async () => ({ messageId: 'wamid.text' })),
   sendTemplateMessage: (...args: unknown[]) =>
     (sendTemplateMessage as unknown as (...a: unknown[]) => unknown)(...args),
@@ -212,7 +213,7 @@ interface CapturedWrites {
 function sendPathDb(
   templateRows: unknown[],
   captured: CapturedWrites,
-  contact: Record<string, unknown> = { id: 'ct-1', phone: '+15551234567' }
+  contact: Record<string, unknown> = { id: 'ct-1', phone: '+15551234567', consent_status: 'granted' }
 ): SupabaseClient {
   const conversation = {
     id: 'cv-1',
@@ -305,6 +306,18 @@ it('blocks a contact who revoked consent before sending from the inbox', async (
   ).rejects.toMatchObject({ code: 'quality_guard_blocked', status: 400 });
   expect(sendTemplateMessage).not.toHaveBeenCalled();
   expect(captured.message).toBeUndefined();
+});
+
+it('requires a recorded opt-in for an inbox marketing template', async () => {
+  const captured: CapturedWrites = {};
+  const db = sendPathDb([{ ...TEMPLATE_ROW, category: 'Marketing' }], captured, {
+    id: 'ct-1', phone: '+15551234567', consent_status: 'unknown',
+  });
+
+  await expect(sendMessageToConversation(db, 'acct-1', {
+    conversationId: 'cv-1', messageType: 'template', templateName: 'order_update',
+  })).rejects.toMatchObject({ code: 'consent_required', status: 403 });
+  expect(sendTemplateMessage).not.toHaveBeenCalled();
 });
 
 describe('sendMessageToConversation — template persistence (#483)', () => {

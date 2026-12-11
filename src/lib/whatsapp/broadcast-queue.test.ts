@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { QualityHold } from '@/lib/whatsapp/outbound-quality';
 
 vi.mock('@/lib/whatsapp/encryption', () => ({ decrypt: (v: string) => `dec:${v}` }));
 const templateBody = vi.hoisted(() => ({
@@ -8,6 +9,8 @@ const templateBody = vi.hoisted(() => ({
   })),
 }));
 vi.mock('@/lib/whatsapp/template-body', () => templateBody);
+const getOutboundQualityHold = vi.hoisted(() => vi.fn<() => Promise<QualityHold | null>>());
+vi.mock('@/lib/whatsapp/outbound-quality', () => ({ getOutboundQualityHold }));
 
 const { MetaApiError } = await import('@/lib/whatsapp/meta-api');
 const {
@@ -141,6 +144,7 @@ function fakeDb(tables: Record<string, Row[]>, optimizedSends = true) {
         update(p: Row) { mode = 'update'; payload = p; return b; },
         delete() { mode = 'delete'; return b; },
         eq(c: string, v: unknown) { filters.push((r) => r[c] === v); return b; },
+        is(c: string, v: null) { filters.push((r) => r[c] === v); return b; },
         in(c: string, vs: unknown[]) { const s = new Set(vs); filters.push((r) => s.has(r[c])); return b; },
         not(c: string, op: string, v: unknown) {
           if (op === 'is' && v === null) filters.push((r) => r[c] != null);
@@ -193,10 +197,32 @@ function world(opts: { recipients?: Partial<Row>[]; consent?: string; lockedAt?:
 
 const metaErr = (code: number, httpStatus = 400) => new MetaApiError(`meta ${code}`, { code, httpStatus });
 
-beforeEach(() => { clock = T0; sleep.mockClear(); delete process.env.BROADCAST_SENDING_PAUSED; });
+beforeEach(() => {
+  clock = T0;
+  sleep.mockClear();
+  getOutboundQualityHold.mockReset().mockResolvedValue(null);
+  delete process.env.BROADCAST_SENDING_PAUSED;
+});
 afterEach(() => { delete process.env.BROADCAST_MESSAGES_PER_SECOND; vi.unstubAllEnvs(); });
 
 describe('drainBroadcast', () => {
+  it('keeps the campaign and recipients untouched during a quality hold and resumes when cleared', async () => {
+    const { db, tables } = world({ recipients: [{}] });
+    tables.broadcasts[0].status = 'scheduled';
+    tables.broadcasts[0].scheduled_at = new Date(T0).toISOString();
+    const initial = structuredClone(tables);
+    const send = vi.fn(async () => ({ messageId: 'wamid.green' }));
+    getOutboundQualityHold.mockResolvedValueOnce('phone_quality');
+
+    expect(await drainBroadcast(db, 'b1', T0 + 50_000, { send, sleep, now }))
+      .toMatchObject({ skipped: 'quality_hold', claimed: 0, qualityHold: 'phone_quality' });
+    expect(tables).toEqual(initial);
+    expect(send).not.toHaveBeenCalled();
+
+    expect(await drainBroadcast(db, 'b1', T0 + 50_000, { send, sleep, now }))
+      .toMatchObject({ sent: 1, finished: true });
+  });
+
   it('can still record an accepted send on a database awaiting its migration', async () => {
     const { tables } = world({ recipients: [{}] });
     const send = vi.fn(async () => ({ messageId: 'wamid.legacy' }));

@@ -11,6 +11,11 @@ vi.mock('@/lib/whatsapp/encryption', () => ({
   decrypt: (v: string) => v,
 }))
 
+vi.mock('@/lib/whatsapp/meta-api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/whatsapp/meta-api')>()),
+  getPhoneNumberQuality: vi.fn(async () => 'GREEN'),
+}))
+
 vi.mock('./admin-client', () => ({
   supabaseAdmin: () => ({
     from(table: string) {
@@ -26,7 +31,7 @@ vi.mock('./admin-client', () => ({
         },
         maybeSingle: async () => {
           if (table === 'contacts') {
-            return { data: { id: 'ct-1', phone: '15551234567', wa_user_id: null }, error: null }
+            return { data: { id: 'ct-1', phone: '15551234567', wa_user_id: null, consent_status: 'granted' }, error: null }
           }
           if (table === 'conversations') return { data: { id: 'cv-1' }, error: null }
           if (table === 'messages') return { data: state.lastFailedMessage, error: null }

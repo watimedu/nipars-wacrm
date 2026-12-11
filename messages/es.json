@@ -1104,6 +1104,7 @@
       "dailyQuotaReached": "Se alcanzó el límite de 24 horas móviles. Los mensajes en cola se reanudarán cuando haya cupo.",
       "paused": "El envío está en pausa.",
       "sleepingTitle": "Cola en pausa hasta la próxima ventana de envío",
+      "qualityHold": "El envío está en pausa hasta que Meta confirme que el número tiene calidad alta y que la plantilla es apta.",
       "wakeSchedule": "El sistema permanece en pausa y se activa a las {wakeTime} (30 min antes). El envío de mensajes se reanuda a las {resumeTime}.",
       "warmingUpTitle": "Sistema reanudado — preparando el envío",
       "warmingUpSchedule": "El sistema se reanudó 30 minutos antes de lo previsto. El envío de mensajes comienza a las {resumeTime}.",

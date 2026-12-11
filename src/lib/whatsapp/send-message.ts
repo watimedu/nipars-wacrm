@@ -50,6 +50,7 @@ import {
   templateHeaderMediaUrl,
 } from '@/lib/whatsapp/template-body';
 import { assertContactSendable } from '@/lib/whatsapp/quality-guard';
+import { getOutboundQualityHold, QUALITY_HOLD_MESSAGES, requiresOutreachConsent } from '@/lib/whatsapp/outbound-quality';
 
 export const MEDIA_KINDS = ['image', 'video', 'document', 'audio'] as const;
 export const VALID_MESSAGE_TYPES = [
@@ -359,6 +360,11 @@ export async function sendMessageToConversation(
     }
     templateRow = resolved.row;
     sendLanguage = resolved.language;
+    if (requiresOutreachConsent(templateRow) && contact.consent_status !== 'granted') {
+      throw new SendMessageError('consent_required', 'Recorded WhatsApp opt-in is required for marketing or unsynced templates.', 403);
+    }
+    const qualityHold = await getOutboundQualityHold(config.phone_number_id, accessToken, templateRow);
+    if (qualityHold) throw new SendMessageError('quality_guard_blocked', QUALITY_HOLD_MESSAGES[qualityHold], 409);
   }
 
   const attempt = async (phone: string): Promise<string> => {

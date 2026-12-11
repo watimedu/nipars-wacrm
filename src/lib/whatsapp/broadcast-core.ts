@@ -20,6 +20,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
+import { getOutboundQualityHold, QUALITY_HOLD_MESSAGES } from '@/lib/whatsapp/outbound-quality';
 import {
   parseInternationalPhone,
   phoneVariants,
@@ -270,6 +271,9 @@ export async function deliverBroadcast(
   db: SupabaseClient,
   plan: BroadcastPlan
 ): Promise<void> {
+  const qualityHold = await getOutboundQualityHold(plan.phoneNumberId, plan.accessToken, plan.templateRow ?? null, true);
+  if (qualityHold) throw new BroadcastError('quality_guard_blocked', QUALITY_HOLD_MESSAGES[qualityHold], 409);
+
   // Contract requirement 3: re-checked at send time (not just when the
   // broadcast was created) so a STOP reply received mid-campaign takes
   // effect for the recipients not yet sent. Throws — and sends nothing —

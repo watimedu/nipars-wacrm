@@ -176,6 +176,19 @@ export async function getPhoneNumberHealth(
   return health
 }
 
+export async function getPhoneNumberQuality(args: VerifyPhoneNumberArgs): Promise<unknown> {
+  const { phoneNumberId, accessToken } = args
+  const url = `${META_API_BASE}/${encodeURIComponent(phoneNumberId)}?fields=quality_rating`
+  const response = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    cache: 'no-store',
+    signal: AbortSignal.timeout(4000),
+  })
+  if (!response.ok) await throwMetaError(response, `Meta API error: ${response.status}`)
+  const { quality_rating } = await response.json()
+  return quality_rating
+}
+
 // ============================================================
 // Cloud API registration (subscription for inbound webhooks)
 // ============================================================

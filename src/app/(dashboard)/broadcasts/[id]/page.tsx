@@ -181,6 +181,7 @@ export default function BroadcastDetailPage() {
   const t = useTranslations('Broadcasts.detail');
   const tStatus = useTranslations('Broadcasts.status');
   const tControl = useTranslations('Broadcasts.detail.controls');
+  const tQueue = useTranslations('Broadcasts.queue');
   const format = useFormatter();
   const broadcastId = params.id as string;
   const { canSendMessages } = useAuth();
@@ -748,7 +749,9 @@ export default function BroadcastDetailPage() {
                     : t('resumeTitle')}
             </p>
             <p className="mt-0.5 text-muted-foreground">
-              {isAutoPaused
+              {queueStatus?.pauseReason === 'quality'
+                ? tQueue('qualityHold')
+                : isAutoPaused
                 ? queueWakeTime && queueResumeTime
                   ? t('queuePausedScheduleHint', {
                       count: pendingCount,

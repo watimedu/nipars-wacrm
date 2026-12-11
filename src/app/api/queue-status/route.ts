@@ -7,6 +7,9 @@ import { getWhatsAppDailyUsageSnapshot } from '@/lib/whatsapp/broadcast-daily-ca
 import { loadDeliveryPlans } from '@/lib/whatsapp/delivery-forecast';
 import { EMPTY_DELIVERY_PLAN } from '@/lib/whatsapp/delivery-plan';
 import { computeQueueSchedule } from '@/lib/whatsapp/queue-schedule';
+import { decrypt } from '@/lib/whatsapp/encryption';
+import { getOutboundQualityHold, type QualityHold } from '@/lib/whatsapp/outbound-quality';
+import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import { POST as nudgeQueue } from '@/app/api/whatsapp/broadcast/[id]/queue/route';
 import { POST as retryQueue } from '@/app/api/whatsapp/broadcast/[id]/resume/route';
 
@@ -24,7 +27,7 @@ export async function GET(request: Request) {
 
     const { data: campaign, error } = await supabase
       .from('broadcasts')
-      .select('id, status, scheduled_at, sent_count, failed_count')
+      .select('id, status, scheduled_at, sent_count, failed_count, template_name, template_language')
       .eq('id', id)
       .eq('account_id', accountId)
       .maybeSingle();
@@ -119,19 +122,37 @@ export async function GET(request: Request) {
     const deliveryPlan = deliveryPlans ? (deliveryPlans.campaigns.get(id) ?? EMPTY_DELIVERY_PLAN) : null;
     const forecastNextStartAt =
       deliveryPlan?.days.find((day) => Date.parse(day.startsAt) > nowMs)?.startsAt ?? null;
-    const schedule = computeQueueSchedule({
+    const globallyPaused = isSendingPaused();
+    const scheduleInput = {
       nowMs,
       campaignStatus: campaign.status,
       scheduledAt: campaign.scheduled_at,
       pendingCount,
       processingCount,
-      isGloballyPaused: isSendingPaused(),
+      isGloballyPaused: globallyPaused,
       cooldownUntil: cooldown,
       nextRetryAt: earliestPending ?? null,
       dailyRemaining: dailyUsage.remaining,
       nextSlotAt: dailyUsage.nextSlotAt,
       forecastNextStartAt,
-    });
+    };
+    let schedule = computeQueueSchedule(scheduleInput);
+    let qualityHold: QualityHold | null = null;
+    if (pendingCount > 0 && (campaign.status === 'sending' || campaign.status === 'scheduled') &&
+        (schedule.queueState === 'active' || schedule.queueState === 'warming_up')) {
+      const [{ data: config }, template] = await Promise.all([
+        admin.from('whatsapp_config').select('phone_number_id, access_token').eq('account_id', accountId).maybeSingle(),
+        resolveTemplateRow(supabase, accountId, campaign.template_name, campaign.template_language, { loadHeaderMedia: false }),
+      ]);
+      try {
+        qualityHold = config
+          ? await getOutboundQualityHold(config.phone_number_id, decrypt(config.access_token), template.row, true)
+          : 'phone_unverified';
+      } catch {
+        qualityHold = 'phone_unverified';
+      }
+      if (qualityHold) schedule = computeQueueSchedule({ ...scheduleInput, isQualityHeld: true });
+    }
     const { nextSlotAt: _nextSlotAt, ...publicDailyUsage } = dailyUsage;
     void _nextSlotAt;
     return NextResponse.json(
@@ -143,10 +164,11 @@ export async function GET(request: Request) {
           failed: Math.max(0, campaign.failed_count - skippedCount),
           skipped_opt_out: skippedCount,
         },
-        isPaused: isSendingPaused() || paused,
+        isPaused: globallyPaused || paused || qualityHold !== null,
         isDelayedByRateLimit: Boolean(cooldown),
         queueState: schedule.queueState,
         pauseReason: schedule.pauseReason,
+        qualityHold,
         wakeAt: schedule.wakeAt,
         nextResumeAt: schedule.nextResumeAt,
         canSendNow: schedule.canSendNow,

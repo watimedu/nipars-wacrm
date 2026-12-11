@@ -5,6 +5,7 @@ export type QueueState = 'paused' | 'sleeping' | 'warming_up' | 'active' | 'idle
 export type QueuePauseReason =
   | 'global'
   | 'manual'
+  | 'quality'
   | 'quota'
   | 'rate_limit'
   | 'scheduled'
@@ -18,6 +19,7 @@ export interface QueueScheduleInput {
   pendingCount: number;
   processingCount: number;
   isGloballyPaused: boolean;
+  isQualityHeld?: boolean;
   cooldownUntil: string | null;
   nextRetryAt: string | null;
   dailyRemaining: number | null;
@@ -57,6 +59,7 @@ export function computeQueueSchedule(input: QueueScheduleInput): QueueScheduleSu
     pendingCount,
     processingCount,
     isGloballyPaused,
+    isQualityHeld,
     cooldownUntil,
     nextRetryAt,
     dailyRemaining,
@@ -102,6 +105,10 @@ export function computeQueueSchedule(input: QueueScheduleInput): QueueScheduleSu
       wakeAt: null,
       canSendNow: false,
     };
+  }
+
+  if (isQualityHeld) {
+    return { queueState: 'paused', pauseReason: 'quality', nextResumeAt: null, wakeAt: null, canSendNow: false };
   }
 
   const quotaBlocked = pendingCount > 0 && dailyRemaining === 0;

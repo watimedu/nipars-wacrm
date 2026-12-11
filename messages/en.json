@@ -1104,6 +1104,7 @@
       "dailyQuotaReached": "The rolling 24-hour cap has been reached. Queued messages will resume as slots open.",
       "paused": "Sending is paused.",
       "sleepingTitle": "Queue paused until next delivery window",
+      "qualityHold": "Sending is on hold until Meta verifies the number is Green and the template is eligible.",
       "wakeSchedule": "System stays paused and resumes at {wakeTime} (30 min before). Message sending resumes at {resumeTime}.",
       "warmingUpTitle": "System resumed — preparing to send",
       "warmingUpSchedule": "System resumed 30 minutes ahead of schedule. Message sending starts at {resumeTime}.",

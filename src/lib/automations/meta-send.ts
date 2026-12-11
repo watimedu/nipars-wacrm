@@ -19,6 +19,7 @@ import {
 import { supabaseAdmin } from './admin-client'
 import { getT } from '@/lib/i18n/translate'
 import { assertContactSendable } from '@/lib/whatsapp/quality-guard'
+import { getOutboundQualityHold, QUALITY_HOLD_MESSAGES, requiresOutreachConsent } from '@/lib/whatsapp/outbound-quality'
 
 const t = getT('LibErrors')
 
@@ -131,7 +132,7 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
   // new tenancy column.
   const { data: contact, error: contactErr } = await db
     .from('contacts')
-    .select('id, phone, wa_user_id')
+    .select('id, phone, wa_user_id, consent_status')
     .eq('id', input.contactId)
     .eq('account_id', input.accountId)
     .maybeSingle()
@@ -177,6 +178,14 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
           )
         ).row
       : null
+
+  if (input.kind === 'template') {
+    if (requiresOutreachConsent(templateRow) && contact.consent_status !== 'granted') {
+      throw new Error('Recorded WhatsApp opt-in is required for marketing or unsynced templates.')
+    }
+    const qualityHold = await getOutboundQualityHold(config.phone_number_id, accessToken, templateRow)
+    if (qualityHold) throw new Error(QUALITY_HOLD_MESSAGES[qualityHold])
+  }
 
   const attempt = async (phone: string): Promise<string> => {
     if (input.kind === 'template') {

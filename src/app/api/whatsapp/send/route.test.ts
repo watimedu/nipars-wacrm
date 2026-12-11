@@ -28,6 +28,7 @@ const CONTACT = {
   id: 'contact-1',
   account_id: 'acct-1',
   phone: '+15551234567',
+  consent_status: 'granted',
 }
 
 // Chainable Supabase mock. A fresh builder per `.from()` call tracks whether
@@ -157,6 +158,7 @@ const { sendTemplateMessage } = vi.hoisted(() => ({
   sendTemplateMessage: vi.fn(async () => ({ messageId: 'wamid-1' })),
 }))
 vi.mock('@/lib/whatsapp/meta-api', () => ({
+  getPhoneNumberQuality: vi.fn(async () => 'GREEN'),
   sendTemplateMessage,
   sendTextMessage: vi.fn(),
   sendMediaMessage: vi.fn(),

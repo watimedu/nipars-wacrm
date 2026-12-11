@@ -1104,6 +1104,7 @@
       "dailyQuotaReached": "O limite móvel de 24 horas foi atingido. As mensagens na fila serão retomadas quando houver vagas.",
       "paused": "Os envios estão pausados.",
       "sleepingTitle": "Fila pausada até a próxima janela de envio",
+      "qualityHold": "O envio está pausado até que a Meta confirme que o número tem qualidade alta e que o modelo está apto.",
       "wakeSchedule": "O sistema permanece pausado e é retomado às {wakeTime} (30 min antes). O envio de mensagens é retomado às {resumeTime}.",
       "warmingUpTitle": "Sistema retomado — preparando o envio",
       "warmingUpSchedule": "O sistema foi retomado 30 minutos antes do horário previsto. O envio de mensagens começa às {resumeTime}.",

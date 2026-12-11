@@ -1104,6 +1104,7 @@
       "dailyQuotaReached": "최근 24시간 발송 한도에 도달했습니다. 여유가 생기면 대기 중인 메시지를 발송합니다.",
       "paused": "발송이 일시 중지되었습니다.",
       "sleepingTitle": "다음 발송 시간까지 대기열 일시 중지됨",
+      "qualityHold": "Meta가 번호의 품질이 높고 템플릿을 발송할 수 있음을 확인할 때까지 발송이 보류됩니다.",
       "wakeSchedule": "시스템은 일시 중지 상태를 유지하다가 {wakeTime}(30분 전)에 재개되며, 메시지 발송은 {resumeTime}에 다시 시작됩니다.",
       "warmingUpTitle": "시스템 재개됨 — 발송 준비 중",
       "warmingUpSchedule": "예정보다 30분 먼저 시스템이 재개되었습니다. 메시지 발송은 {resumeTime}에 시작됩니다.",
