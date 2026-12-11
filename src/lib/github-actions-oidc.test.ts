@@ -20,17 +20,17 @@ describe('github-actions-oidc', () => {
     else process.env.BROADCAST_WORKER_REPOSITORY = origRepo;
   });
 
-  it('allows shahid-wacrm alongside existing nipars and studypak identities', () => {
+  it('allows shahid-wacrm identity by default and rejects retired repos', () => {
     const audiences = allowedBroadcastWorkerAudiences();
     const repos = allowedBroadcastWorkerRepositories();
 
     expect(audiences.has('shahid-broadcast-worker')).toBe(true);
-    expect(audiences.has('nipars-broadcast-worker')).toBe(true);
-    expect(audiences.has('studypak-broadcast-worker')).toBe(true);
+    expect(audiences.has('nipars-broadcast-worker')).toBe(false);
+    expect(audiences.has('studypak-broadcast-worker')).toBe(false);
 
     expect(repos.has('watimedu/shahid-wacrm')).toBe(true);
-    expect(repos.has('watimedu/nipars-wacrm')).toBe(true);
-    expect(repos.has('watimedu/studypak-wacrm')).toBe(true);
+    expect(repos.has('watimedu/nipars-wacrm')).toBe(false);
+    expect(repos.has('watimedu/studypak-wacrm')).toBe(false);
   });
 
   it('merges extra audiences and repositories from env vars', () => {
