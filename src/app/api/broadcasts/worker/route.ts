@@ -3,11 +3,9 @@
 //
 // Called every minute by the host's scheduler. Self-hosted/Coolify callers
 // use the shared `x-cron-secret` header; Vercel Cron sends its standard
-// `Authorization: Bearer <CRON_SECRET>` header. Each tick drains every broadcast with
-// due work — retries whose back-off has passed, passes cut short by a
-// deadline or a crash, scheduled campaigns that came due — for up to
-// ~50 s, so ticks don't pile up. Concurrent ticks are safe: only the
-// holder of a broadcast's queue lease sends.
+// `Authorization: Bearer <CRON_SECRET>` header. A read-only plan detects
+// schedule changes even when the queue is asleep. Portfolio verification
+// resumes in the 30-minute lead window, and only due work takes a lease.
 //
 // Not under /api/whatsapp/ on purpose: the middleware 401s anonymous
 // requests there, and this caller authenticates with the cron secret.
@@ -18,7 +16,7 @@ import { NextResponse } from 'next/server';
 
 import { supabaseServiceRole } from '@/lib/supabase/admin';
 import { verifyGithubActionsToken } from '@/lib/github-actions-oidc';
-import { runQueueTick } from '@/lib/whatsapp/broadcast-queue';
+import { isSendingPaused, loadBroadcastWorkerPlan, runQueueTick } from '@/lib/whatsapp/broadcast-queue';
 import { getWhatsAppDailyUsage } from '@/lib/whatsapp/broadcast-daily-cap';
 import { refreshWhatsAppPortfolioQuotas } from '@/lib/whatsapp/portfolio-quota-sync';
 import { pruneExpiredPendingMessageStatuses } from '@/lib/whatsapp/message-status-sync';
@@ -57,13 +55,25 @@ export async function GET(request: Request) {
     const db = supabaseServiceRole();
     const startedAt = new Date();
     const deadline = startedAt.getTime() + TICK_BUDGET_MS;
-    await refreshWhatsAppPortfolioQuotas(db).catch(() => {
-      console.error('[broadcast worker] WhatsApp portfolio verification failed');
-    });
+    // Pending status cleanup runs independently of the delivery schedule.
+    const cleanup = startedAt.getUTCMinutes() === 0 ? pruneExpiredPendingMessageStatuses(db) : undefined;
+    const plan = isSendingPaused() ? null : await loadBroadcastWorkerPlan(db);
+    const wakeAt = plan?.wakeAt ?? null;
+    const nextWorkAt = plan?.nextWorkAt ?? null;
+    const queueState = !plan ? 'paused'
+      : plan.broadcastIds.length > 0 || plan.wakeAt === undefined ? 'active'
+      : wakeAt && Date.parse(wakeAt) <= Date.now() ? 'warming_up'
+      : 'sleeping';
+    if (queueState === 'active' || queueState === 'warming_up') {
+      await refreshWhatsAppPortfolioQuotas(db).catch(() => {
+        console.error('[broadcast worker] WhatsApp portfolio verification failed');
+      });
+    }
     const [{ results, blockedQuotas }] = await Promise.all([
-      runQueueTick(db, deadline),
-      // Reads already ignore expired statuses. Physical cleanup can run hourly.
-      startedAt.getUTCMinutes() === 0 ? pruneExpiredPendingMessageStatuses(db) : undefined,
+      plan && queueState === 'active'
+        ? runQueueTick(db, deadline, { plan })
+        : { results: [], blockedQuotas: plan?.blockedQuotas ?? [] },
+      cleanup,
     ]);
     const worked = results.filter((r) => !r.skipped);
     const activeAccounts = [...new Set(worked.flatMap((r) => r.accountId && r.remaining > 0 ? [r.accountId] : []))];
@@ -74,6 +84,9 @@ export async function GET(request: Request) {
     const dailyCapReached = quotas.length > 0 && quotas.every((quota) => quota.remaining === 0);
     const claimedWork = worked.some((r) => r.claimed > 0);
     return NextResponse.json({
+      queueState,
+      nextWorkAt,
+      wakeAt,
       broadcasts: results.length,
       sent: worked.reduce((n, r) => n + r.sent, 0),
       failed: worked.reduce((n, r) => n + r.failed, 0),

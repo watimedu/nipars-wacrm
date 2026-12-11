@@ -110,9 +110,12 @@ export interface DrainResult {
   finished: boolean;
 }
 
-interface WorkerPlan {
+export interface WorkerPlan {
   broadcastIds: string[];
   blockedQuotas: { accountId: string; used: number; cap: number; remaining: number }[];
+  // Optional during a rolling deployment with the previous database function.
+  nextWorkAt?: string | null;
+  wakeAt?: string | null;
 }
 
 interface QueueRow {
@@ -458,6 +461,12 @@ export async function drainBroadcast(
   }
 }
 
+export async function loadBroadcastWorkerPlan(db: SupabaseClient): Promise<WorkerPlan> {
+  const { data, error } = await db.rpc('get_broadcast_worker_plan', { p_default_cap: getDailyMessageCap() });
+  if (error) throw new Error(`queue scan failed: ${error.message}`);
+  return data as WorkerPlan;
+}
+
 /**
  * One worker tick: drain every broadcast that has due work, oldest first,
  * until the deadline. Called by /api/broadcasts/worker.
@@ -465,14 +474,12 @@ export async function drainBroadcast(
 export async function runQueueTick(
   db: SupabaseClient,
   deadlineMs: number,
-  deps: QueueDeps = {},
+  deps: QueueDeps & { plan?: WorkerPlan } = {},
 ): Promise<{ results: DrainResult[]; blockedQuotas: WorkerPlan['blockedQuotas'] }> {
   const results: DrainResult[] = [];
   if (isSendingPaused()) return { results, blockedQuotas: [] };
   const now = deps.now ?? Date.now;
-  const { data, error } = await db.rpc('get_broadcast_worker_plan', { p_default_cap: getDailyMessageCap() });
-  if (error) throw new Error(`queue scan failed: ${error.message}`);
-  const { broadcastIds, blockedQuotas } = data as WorkerPlan;
+  const { broadcastIds, blockedQuotas } = deps.plan ?? await loadBroadcastWorkerPlan(db);
 
   let remainingBatch = QUEUE_BATCH_SIZE;
   for (const broadcastId of broadcastIds) {

@@ -70,6 +70,9 @@ jobs:
       - name: Verify the resulting schema
         run: supabase db query --local --file supabase/ci/verify-schema.sql
 
+      - name: Verify scheduled broadcast worker timing
+        run: supabase db query --local --file supabase/ci/verify-broadcast-worker-schedule.sql
+
       # Contract requirement 1: two colleges on one deployment must not
       # see or touch each other's data. Exercises the real RLS policies
       # and platform-managed triggers as the `authenticated` role.
