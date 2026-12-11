@@ -32,7 +32,10 @@ import {
   handleTemplateWebhookChange,
   isTemplateWebhookField,
 } from '@/lib/whatsapp/template-webhook'
-import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
+import {
+  applyMessageStatus,
+  applyPendingMessageStatuses,
+} from '@/lib/whatsapp/message-status-sync'
 import { handleOptKeyword } from '@/lib/contacts/opt-keywords'
 import { classifyOptKeyword } from '@/lib/contacts/consent'
 import { resolveConfigForPhoneNumber } from '@/lib/whatsapp/number-routing'
@@ -516,6 +519,12 @@ async function processMessageEcho(
     console.info('[webhook] duplicate mobile message echo ignored:', message.id)
     return
   }
+
+  // Meta often sends the delivered/read receipt for a mobile-app reply
+  // before (or alongside) the echo itself. Those receipts are parked in
+  // pending_message_statuses; replay them now that the row exists so
+  // the Inbox ticks don't stay stuck on "sent".
+  await applyPendingMessageStatuses(supabaseAdmin(), accountId, message.id)
 
   const { error: conversationError } = await supabaseAdmin()
     .from('conversations')

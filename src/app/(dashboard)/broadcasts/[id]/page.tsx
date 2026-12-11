@@ -213,15 +213,26 @@ export default function BroadcastDetailPage() {
       if (bcError) throw bcError;
       setBroadcast(bc);
 
-      const { data: recs, error: recsError } = await supabase
-        .from('broadcast_recipients')
-        .select('id, status, sent_at, delivered_at, read_at, error_message, queue_skipped_opt_out, queue_undeliverable, contact:contacts(name, phone)')
-        .eq('broadcast_id', broadcastId)
-        .order('created_at', { ascending: false })
-        .overrideTypes<RecipientListRow[], { merge: false }>();
+      // PostgREST caps a response at 1000 rows, so a large campaign's
+      // delivered/read/replied recipients could fall outside the first
+      // page. Page through every recipient.
+      const PAGE = 1000;
+      const allRecs: RecipientListRow[] = [];
+      for (let from = 0; ; from += PAGE) {
+        const { data: recs, error: recsError } = await supabase
+          .from('broadcast_recipients')
+          .select('id, status, sent_at, delivered_at, read_at, error_message, queue_skipped_opt_out, queue_undeliverable, contact:contacts(name, phone)')
+          .eq('broadcast_id', broadcastId)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, from + PAGE - 1)
+          .overrideTypes<RecipientListRow[], { merge: false }>();
 
-      if (recsError) throw recsError;
-      setRecipients(recs ?? []);
+        if (recsError) throw recsError;
+        allRecs.push(...(recs ?? []));
+        if (!recs || recs.length < PAGE) break;
+      }
+      setRecipients(allRecs);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('notFound'));
     } finally {
