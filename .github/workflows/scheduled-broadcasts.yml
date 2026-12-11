@@ -29,6 +29,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BROADCAST_WORKER_URL: ${{ vars.BROADCAST_WORKER_URL }}
+          BROADCAST_WORKER_URLS: ${{ vars.BROADCAST_WORKER_URLS }}
         run: |
           handoff_queued=0
           queue_successor() {

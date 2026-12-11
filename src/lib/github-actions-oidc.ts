@@ -2,8 +2,42 @@ import { createPublicKey, verify } from 'node:crypto';
 
 const ISSUER = 'https://token.actions.githubusercontent.com';
 const JWKS_URL = `${ISSUER}/.well-known/jwks`;
-export const BROADCAST_WORKER_AUDIENCE = 'nipars-broadcast-worker';
-export const BROADCAST_WORKER_REPOSITORY = 'watimedu/nipars-wacrm';
+export const BROADCAST_WORKER_AUDIENCE = 'shahid-broadcast-worker';
+export const BROADCAST_WORKER_REPOSITORY = 'watimedu/shahid-wacrm';
+
+const DEFAULT_ALLOWED_AUDIENCES = [
+  'shahid-broadcast-worker',
+  'nipars-broadcast-worker',
+  'studypak-broadcast-worker',
+] as const;
+
+const DEFAULT_ALLOWED_REPOSITORIES = [
+  'watimedu/shahid-wacrm',
+  'watimedu/nipars-wacrm',
+  'watimedu/studypak-wacrm',
+] as const;
+
+function parseCsvEnv(value: string | undefined): string[] {
+  if (!value) return [];
+  return value
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+export function allowedBroadcastWorkerAudiences(): Set<string> {
+  return new Set([
+    ...DEFAULT_ALLOWED_AUDIENCES,
+    ...parseCsvEnv(process.env.BROADCAST_WORKER_AUDIENCE),
+  ]);
+}
+
+export function allowedBroadcastWorkerRepositories(): Set<string> {
+  return new Set([
+    ...DEFAULT_ALLOWED_REPOSITORIES,
+    ...parseCsvEnv(process.env.BROADCAST_WORKER_REPOSITORY),
+  ]);
+}
 
 interface JwtHeader {
   alg?: unknown;
@@ -43,7 +77,7 @@ async function signingKeys(nowMs: number): Promise<Jwk[]> {
   return keys;
 }
 
-/** Verify a short-lived identity token issued to this repository's main branch. */
+/** Verify a short-lived identity token issued to an allowed CRM repository's main branch. */
 export async function verifyGithubActionsToken(token: string, nowMs = Date.now()): Promise<boolean> {
   const parts = token.split('.');
   if (parts.length !== 3) return false;
@@ -52,11 +86,14 @@ export async function verifyGithubActionsToken(token: string, nowMs = Date.now()
   if (!header || !payload || header.alg !== 'RS256' || typeof header.kid !== 'string') return false;
 
   const audience = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+  const allowedAudiences = allowedBroadcastWorkerAudiences();
+  const allowedRepositories = allowedBroadcastWorkerRepositories();
   const nowSeconds = Math.floor(nowMs / 1000);
   if (
     payload.iss !== ISSUER ||
-    !audience.includes(BROADCAST_WORKER_AUDIENCE) ||
-    payload.repository !== BROADCAST_WORKER_REPOSITORY ||
+    !audience.some((value) => typeof value === 'string' && allowedAudiences.has(value)) ||
+    typeof payload.repository !== 'string' ||
+    !allowedRepositories.has(payload.repository) ||
     payload.ref !== 'refs/heads/main' ||
     typeof payload.exp !== 'number' ||
     payload.exp <= nowSeconds ||
@@ -72,4 +109,3 @@ export async function verifyGithubActionsToken(token: string, nowMs = Date.now()
     Buffer.from(parts[2], 'base64url'),
   );
 }
-
