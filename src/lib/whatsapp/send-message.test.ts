@@ -229,6 +229,8 @@ function sendPathDb(
       const builder: Record<string, unknown> = {
         select: () => builder,
         eq: () => builder,
+        order: () => builder,
+        limit: () => builder,
         insert: (row: Record<string, unknown>) => {
           if (table === 'messages') captured.message = row;
           return builder;
@@ -237,7 +239,11 @@ function sendPathDb(
           if (table === 'conversations') captured.conversation = row;
           return builder;
         },
-        maybeSingle: async () => ({ data: null, error: null }),
+        maybeSingle: async () => {
+          if (table === 'contacts') return { data: contact, error: null };
+          if (table === 'conversations') return { data: { id: conversation.id }, error: null };
+          return { data: null, error: null };
+        },
         single: async () => {
           if (table === 'conversations') {
             return { data: conversation, error: null };
@@ -281,6 +287,25 @@ const TEMPLATE_ROW = {
   body_text: 'Your order {{1}} ships on {{2}}',
   created_at: '2026-01-01T00:00:00Z',
 };
+
+it('blocks a contact who revoked consent before sending from the inbox', async () => {
+  const captured: CapturedWrites = {};
+  const db = sendPathDb([TEMPLATE_ROW], captured, {
+    id: 'ct-1',
+    phone: '+15551234567',
+    consent_status: 'revoked',
+  });
+
+  await expect(
+    sendMessageToConversation(db, 'acct-1', {
+      conversationId: 'cv-1',
+      messageType: 'template',
+      templateName: 'order_update',
+    })
+  ).rejects.toMatchObject({ code: 'quality_guard_blocked', status: 400 });
+  expect(sendTemplateMessage).not.toHaveBeenCalled();
+  expect(captured.message).toBeUndefined();
+});
 
 describe('sendMessageToConversation — template persistence (#483)', () => {
   it('stores the substituted body when the caller sends no text', async () => {
