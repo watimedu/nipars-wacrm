@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { UNDELIVERABLE_CODE } from './meta-error-explain'
 import { normalizePhone } from './phone-utils'
 import { getT } from '@/lib/i18n/translate'
 
@@ -63,7 +64,7 @@ export async function checkContactSendability(
   // We check the last message status to see if it failed with 131026.
   const { data: lastFailed } = await db
     .from('messages')
-    .select('id, error_text')
+    .select('error_code')
     .eq('conversation_id', (
       await db.from('conversations')
         .select('id')
@@ -76,7 +77,7 @@ export async function checkContactSendability(
     .limit(1)
     .maybeSingle()
 
-  if (lastFailed?.error_text?.includes('131026')) {
+  if (lastFailed?.error_code === UNDELIVERABLE_CODE) {
     return {
       sendable: false,
       reason: 'undeliverable',

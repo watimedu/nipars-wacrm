@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { UNDELIVERABLE_CODE } from '@/lib/whatsapp/meta-error-explain'
 
 const state = vi.hoisted(() => ({
   templateRows: [] as unknown[],
   insertedMessage: null as Record<string, unknown> | null,
+  lastFailedMessage: null as { error_code: number } | null,
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
@@ -15,6 +17,8 @@ vi.mock('./admin-client', () => ({
       const builder: Record<string, unknown> = {
         select: () => builder,
         eq: () => builder,
+        order: () => builder,
+        limit: () => builder,
         update: () => builder,
         insert: (row: Record<string, unknown>) => {
           if (table === 'messages') state.insertedMessage = row
@@ -25,6 +29,7 @@ vi.mock('./admin-client', () => ({
             return { data: { id: 'ct-1', phone: '15551234567', wa_user_id: null }, error: null }
           }
           if (table === 'conversations') return { data: { id: 'cv-1' }, error: null }
+          if (table === 'messages') return { data: state.lastFailedMessage, error: null }
           return { data: null, error: null }
         },
         single: async () => {
@@ -92,11 +97,20 @@ const BODY_COMPONENT = {
 beforeEach(() => {
   state.templateRows = []
   state.insertedMessage = null
+  state.lastFailedMessage = null
   vi.stubGlobal('fetch', fetchMock)
 })
 
 afterEach(() => {
   vi.unstubAllGlobals()
+})
+
+it('blocks an undeliverable contact before sending to Meta', async () => {
+  state.lastFailedMessage = { error_code: UNDELIVERABLE_CODE }
+
+  await expect(engineSendTemplate(SEND_ARGS)).rejects.toThrow('Contact number is marked as undeliverable by Meta.')
+  expect(fetchMock).not.toHaveBeenCalled()
+  expect(state.insertedMessage).toBeNull()
 })
 
 describe('engineSendTemplate — header component', () => {
