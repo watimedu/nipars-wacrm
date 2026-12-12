@@ -11,10 +11,10 @@ const templateBody = vi.hoisted(() => ({
 vi.mock('@/lib/whatsapp/template-body', () => templateBody);
 const getOutboundQualityHold = vi.hoisted(() => vi.fn<() => Promise<QualityHold | null>>());
 vi.mock('@/lib/whatsapp/outbound-quality', () => ({ getOutboundQualityHold }));
-const loadRecipientReachability = vi.hoisted(() => vi.fn<typeof import('./recipient-preflight').loadRecipientReachability>());
+const loadBroadcastReadiness = vi.hoisted(() => vi.fn<typeof import('./recipient-preflight').loadBroadcastReadiness>());
 vi.mock('@/lib/whatsapp/recipient-preflight', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./recipient-preflight')>()),
-  loadRecipientReachability,
+  loadBroadcastReadiness,
 }));
 
 const { MetaApiError } = await import('@/lib/whatsapp/meta-api');
@@ -206,7 +206,7 @@ beforeEach(() => {
   clock = T0;
   sleep.mockClear();
   getOutboundQualityHold.mockReset().mockResolvedValue(null);
-  loadRecipientReachability.mockReset().mockImplementation(async (_db, _accountId, ids) =>
+  loadBroadcastReadiness.mockReset().mockImplementation(async (_db, _accountId, ids) =>
     new Map(ids.map((id) => [id, 'verified'])),
   );
   delete process.env.BROADCAST_SENDING_PAUSED;
@@ -217,17 +217,67 @@ describe('drainBroadcast', () => {
   it('blocks contacts without delivery evidence or with a prior 131026 before consuming quota', async () => {
     const { db, tables } = world();
     const send = vi.fn();
-    loadRecipientReachability.mockResolvedValueOnce(new Map([['c0', 'unverified'], ['c1', 'undeliverable']]));
+    loadBroadcastReadiness.mockResolvedValueOnce(new Map([['c0', 'unverified'], ['c1', 'undeliverable']]));
 
     expect(await drainBroadcast(db, 'b1', T0 + 50_000, { send, sleep, now }))
       .toMatchObject({ sent: 0, failed: 2, finished: true });
-    expect(loadRecipientReachability).toHaveBeenCalledWith(db, 'acc', ['c0', 'c1']);
+    expect(loadBroadcastReadiness).toHaveBeenCalledWith(db, 'acc', ['c0', 'c1']);
     expect(send).not.toHaveBeenCalled();
     expect(tables.whatsapp_queue_daily_usage ?? []).toHaveLength(0);
     expect(tables.broadcast_recipients).toMatchObject([
-      { status: 'failed', attempt_count: 0, error_message: expect.stringContaining('no confirmed WhatsApp delivery') },
+      { status: 'failed', attempt_count: 0, error_message: expect.stringContaining('record the source and date') },
       { status: 'failed', attempt_count: 0, error_message: expect.stringContaining('Meta previously could not deliver') },
     ]);
+  });
+
+  it('sends a limited first-contact batch with an approved template, then drains the remaining contacts', async () => {
+    const { tables } = world({ recipients: Array.from({ length: 7 }, () => ({})) });
+    const db = fakeDb(tables, false);
+    const send = vi.fn(async () => ({ messageId: 'wamid.first' }));
+    loadBroadcastReadiness.mockImplementation(async (_db, _accountId, ids) =>
+      new Map(ids.map((id) => [id, 'first_send'])));
+    const resolved = { row: { status: 'APPROVED', language: 'en' }, language: 'en', malformed: false };
+    templateBody.resolveTemplateRow.mockResolvedValueOnce(resolved).mockResolvedValueOnce(resolved);
+
+    expect(await drainBroadcast(db, 'b1', T0 + 50_000, { send, sleep, now }))
+      .toMatchObject({ sent: 5, remaining: 2, failed: 0 });
+    expect(await drainBroadcast(db, 'b1', T0 + 50_000, { send, sleep, now }))
+      .toMatchObject({ sent: 2, remaining: 0, failed: 0, finished: true });
+    expect(send).toHaveBeenCalledTimes(7);
+  });
+
+  it('holds a repeat while delivery is unconfirmed and refuses an unapproved first-send template', async () => {
+    const { db, tables } = world();
+    const send = vi.fn();
+    loadBroadcastReadiness.mockResolvedValueOnce(new Map([['c0', 'awaiting_delivery'], ['c1', 'first_send']]));
+    templateBody.resolveTemplateRow.mockResolvedValueOnce({
+      row: { status: 'APPROVED', language: 'en_GB' }, language: 'en_US', malformed: false,
+    });
+
+    expect(await drainBroadcast(db, 'b1', T0 + 50_000, { send, sleep, now }))
+      .toMatchObject({ sent: 0, failed: 2 });
+    expect(send).not.toHaveBeenCalled();
+    expect(tables.broadcast_recipients).toMatchObject([
+      { attempt_count: 0, error_message: expect.stringContaining('no confirmed delivery') },
+      { attempt_count: 0, error_message: expect.stringContaining('Meta-approved template in the requested language') },
+    ]);
+  });
+
+  it('does not retry a first send automatically if Meta may have accepted it', async () => {
+    const { db, tables } = world({ recipients: [{}] });
+    const send = vi.fn().mockRejectedValue(new TypeError('connection reset'));
+    loadBroadcastReadiness.mockResolvedValueOnce(new Map([['c0', 'first_send']]));
+    templateBody.resolveTemplateRow.mockResolvedValueOnce({
+      row: { status: 'APPROVED', language: 'en' }, language: 'en', malformed: false,
+    });
+
+    expect(await drainBroadcast(db, 'b1', T0 + 50_000, { send, sleep, now }))
+      .toMatchObject({ sent: 0, failed: 1, retrying: 0 });
+    expect(send).toHaveBeenCalledOnce();
+    expect(tables.broadcast_recipients[0]).toMatchObject({
+      status: 'failed', next_attempt_at: null, error_message: INTERRUPTED_MESSAGE,
+    });
+    expect(tables.whatsapp_queue_daily_usage).toHaveLength(1);
   });
 
   it('keeps the campaign and recipients untouched during a quality hold and resumes when cleared', async () => {

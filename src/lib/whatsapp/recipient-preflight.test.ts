@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { loadRecipientReachability, sendWithFailureRecord } from './recipient-preflight';
+import { loadBroadcastReadiness, loadRecipientReachability, sendWithFailureRecord } from './recipient-preflight';
 
 const EARLY = '2026-12-01T10:00:00Z';
 const FAILURE = '2026-12-02T10:00:00Z';
@@ -12,6 +12,7 @@ function historyDb(data: unknown, error?: { message: string }) {
     eq: vi.fn().mockReturnThis(),
     in: vi.fn().mockReturnThis(),
     not: vi.fn().mockReturnThis(),
+    or: vi.fn().mockReturnThis(),
     limit: vi.fn().mockReturnThis(),
     order: vi.fn().mockReturnThis(),
     then: (resolve: (value: unknown) => unknown) => Promise.resolve(resolve({ data, error })),
@@ -52,6 +53,29 @@ describe('WhatsApp recipient delivery evidence', () => {
   it('reports lookup failures without allowing a send', async () => {
     const { db } = historyDb(null, { message: 'offline' });
     await expect(loadRecipientReachability(db, 'account-a', ['new'])).rejects.toThrow('offline');
+  });
+
+  it('allows a first broadcast with documented consent and blocks repeats with uncertain outcomes', async () => {
+    const consent = { consent_status: 'granted', consent_source: 'admissions form', consent_at: EARLY };
+    const base = { conversations: [], campaign_deliveries: [], campaign_failures: [], campaign_unconfirmed: [] };
+    const { db, query } = historyDb([
+      { ...base, ...consent, id: 'first' },
+      { ...base, ...consent, id: 'audited-import', consent_source: null, consent_recorded_by: 'user' },
+      { ...base, ...consent, id: 'incomplete', consent_at: null },
+      { ...base, ...consent, id: 'revoked', consent_status: 'revoked' },
+      { ...base, ...consent, id: 'waiting', campaign_unconfirmed: [{ id: 'attempt' }] },
+      { ...base, ...consent, id: 'past-failure', campaign_failures: [{ queue_error_at: FAILURE, created_at: EARLY }] },
+      { ...base, ...consent, id: 'delivered', campaign_deliveries: [{ sent_at: LATE }], campaign_unconfirmed: [{ id: 'attempt' }] },
+    ]);
+    const ids = ['first', 'audited-import', 'incomplete', 'revoked', 'waiting', 'past-failure', 'delivered'];
+
+    expect(await loadBroadcastReadiness(db, 'account-a', ids)).toEqual(new Map([
+      ['first', 'first_send'], ['audited-import', 'first_send'], ['incomplete', 'unverified'], ['revoked', 'unverified'],
+      ['waiting', 'awaiting_delivery'], ['past-failure', 'undeliverable'], ['delivered', 'verified'],
+    ]));
+    expect(query.eq).toHaveBeenCalledWith('campaign_unconfirmed.broadcasts.account_id', 'account-a');
+    expect(query.or).toHaveBeenCalledWith(expect.stringContaining('status.eq.sent'),
+      { referencedTable: 'campaign_unconfirmed' });
   });
 
   it('keeps a synchronous Meta 131026 for the next preflight and rethrows it', async () => {

@@ -26,6 +26,7 @@ export async function loadBroadcastEligibility(
   db: SupabaseClient,
   accountId: string,
   phones: readonly string[],
+  options: { checkDeliveryHistory?: boolean } = {},
 ): Promise<EligibilityCheck> {
   const keys = [...new Set(phones.map((p) => normalizePhone(p)).filter(Boolean))];
   const excluded = new Set<string>();
@@ -44,9 +45,11 @@ export async function loadBroadcastEligibility(
     if (ct.error) throw new Error(`consent lookup failed: ${ct.error.message}`);
     for (const row of (ex.data ?? []) as { phone_normalized: string }[]) excluded.add(row.phone_normalized);
     const contacts = (ct.data ?? []) as { id: string; phone_normalized: string; consent_status: string | null }[];
-    const consented = contacts.filter((row) => row.consent_status === 'granted' && !excluded.has(row.phone_normalized));
-    const verified = await loadRecipientReachability(db, accountId, consented.map(({ id }) => id));
-    for (const row of consented) reachabilityByKey.set(row.phone_normalized, verified.get(row.id) ?? 'unverified');
+    if (options.checkDeliveryHistory !== false) {
+      const consented = contacts.filter((row) => row.consent_status === 'granted' && !excluded.has(row.phone_normalized));
+      const verified = await loadRecipientReachability(db, accountId, consented.map(({ id }) => id));
+      for (const row of consented) reachabilityByKey.set(row.phone_normalized, verified.get(row.id) ?? 'unverified');
+    }
     for (const row of contacts) {
       if (row.consent_status === 'granted') consentByKey.set(row.phone_normalized, 'granted');
       else if (!consentByKey.has(row.phone_normalized)) consentByKey.set(row.phone_normalized, row.consent_status ?? 'unknown');
@@ -56,7 +59,7 @@ export async function loadBroadcastEligibility(
   return (phone: string) => {
     const key = normalizePhone(phone);
     const allowed = broadcastEligibility({ phone: key, consent_status: consentByKey.get(key) ?? 'unknown' }, excluded);
-    if (!allowed.eligible) return allowed;
+    if (!allowed.eligible || options.checkDeliveryHistory === false) return allowed;
     const status = reachabilityByKey.get(key) ?? 'unverified';
     return status === 'verified' ? allowed : { eligible: false, reason: status };
   };

@@ -43,7 +43,7 @@ import { getDailyMessageCap } from '@/lib/whatsapp/broadcast-daily-cap';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import { ensureTemplateHeaderMedia } from '@/lib/whatsapp/template-header-media';
 import { getOutboundQualityHold, type QualityHold } from '@/lib/whatsapp/outbound-quality';
-import { loadRecipientReachability, RECIPIENT_PREFLIGHT_MESSAGES } from '@/lib/whatsapp/recipient-preflight';
+import { loadBroadcastReadiness, RECIPIENT_PREFLIGHT_MESSAGES, UNKNOWN_OUTCOME_PREFIX } from '@/lib/whatsapp/recipient-preflight';
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder';
 import { finalizeBroadcastStatus } from '@/lib/whatsapp/broadcast-core';
 
@@ -53,13 +53,23 @@ export const MAX_ATTEMPTS = 3;
 export const RATE_LIMIT_BACKOFF_SECONDS = [900, 1800, 3600, 7200];
 const MAX_RATE_LIMIT_ATTEMPTS = RATE_LIMIT_BACKOFF_SECONDS.length + 1;
 export const QUEUE_BATCH_SIZE = 15;
+const FIRST_SENDS_PER_PASS = 5;
 const MIN_PACING_MS = 1200;
 const META_REQUEST_TIMEOUT_MS = 10_000;
 /** Wait before attempt 2, 3, … */
 export const RETRY_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000];
 
 export const INTERRUPTED_MESSAGE =
-  'Outcome unknown: sending was interrupted mid-send. Not resent automatically to avoid a duplicate — use "Retry failed" to send again.';
+  `${UNKNOWN_OUTCOME_PREFIX} sending was interrupted mid-send. Not resent automatically to avoid a duplicate — use "Retry failed" to send again.`;
+
+const SEND_BLOCK_MESSAGES = {
+  excluded: 'Not sent: number is on the opt-out / exclusion list',
+  no_consent: 'Not sent: no recorded consent for this contact',
+  undeliverable: RECIPIENT_PREFLIGHT_MESSAGES.undeliverable,
+  unverified: 'Not sent: record the source and date of the contact’s opt-in before starting a first WhatsApp broadcast.',
+  awaiting_delivery: 'Not sent: an earlier send has no confirmed delivery. Wait for a delivery receipt or ask the contact to message your business number.',
+  template_not_approved: 'Not sent: sync and select a Meta-approved template in the requested language for this first send.',
+} as const;
 
 export function sendRatePerSecond(): number {
   const raw = Number(process.env.BROADCAST_MESSAGES_PER_SECOND);
@@ -162,7 +172,7 @@ async function updateRecipient(db: SupabaseClient, id: string, values: Record<st
   return (data ?? []).length > 0;
 }
 
-type SendPreparation = 'started' | 'unavailable' | 'excluded' | 'no_consent' | 'unverified' | 'undeliverable';
+type SendPreparation = 'started' | 'unavailable' | 'excluded' | 'no_consent';
 
 function rpcMissing(code: string | undefined): boolean {
   return code === 'PGRST202' || code === '42883';
@@ -179,9 +189,9 @@ async function prepareQueueSend(db: SupabaseClient, accountId: string, args: {
   if (!rpcMissing(error.code)) throw new Error(`recipient attempt reservation failed: ${error.message}`);
 
   // A copied CRM can deploy shared code before applying its own migration.
-  const eligibility = await loadBroadcastEligibility(db, accountId, [args.p_phone]);
+  const eligibility = await loadBroadcastEligibility(db, accountId, [args.p_phone], { checkDeliveryHistory: false });
   const allowed = eligibility(args.p_phone);
-  if (!allowed.eligible) return allowed.reason ?? 'no_consent';
+  if (!allowed.eligible) return allowed.reason === 'excluded' ? 'excluded' : 'no_consent';
   const { data: started, error: startError } = await db.rpc('begin_whatsapp_queue_send', args);
   if (startError) throw new Error(`recipient attempt reservation failed: ${startError.message}`);
   return started ? 'started' : 'unavailable';
@@ -311,8 +321,11 @@ export async function drainBroadcast(
         if (rowsErr) throw new Error(`recipient load failed: ${rowsErr.message}`);
         for (const row of (rows ?? []) as QueueRow[]) recipientsById.set(row.id, row);
       }
-      const verified = await loadRecipientReachability(db, broadcast.account_id,
+      const readiness = await loadBroadcastReadiness(db, broadcast.account_id,
         [...recipientsById.values()].flatMap((row) => row.contact_id ? [row.contact_id] : []));
+      const firstSendPhones = new Set<string>();
+      const approvedTemplate = resolved.row?.status === 'APPROVED'
+        && resolved.row.language?.toLowerCase() === resolved.language.toLowerCase();
       for (const claim of claimed) {
         const row = recipientsById.get(claim.id);
         if (!row) continue;
@@ -331,20 +344,22 @@ export async function drainBroadcast(
             next_attempt_at: null, queue_rate_limited: false, queue_error_at: new Date(now()).toISOString() })) result.failed++;
           continue;
         }
-        const reachability = (row.contact_id && verified.get(row.contact_id)) || 'unverified';
-        const preparation = reachability === 'verified'
-          ? await prepareQueueSend(db, broadcast.account_id, {
-              p_recipient_id: row.id, p_claim_token: senderToken, p_phone: phone, p_default_cap: dailyCap,
-            })
-          : reachability;
+        const status = (row.contact_id && readiness.get(row.contact_id)) || 'unverified';
+        const firstSend = status === 'first_send';
+        let blocked: keyof typeof SEND_BLOCK_MESSAGES | undefined;
+        if (firstSend) {
+          if (!approvedTemplate) blocked = 'template_not_approved';
+          else if (firstSendPhones.size >= FIRST_SENDS_PER_PASS || firstSendPhones.has(phone)) continue;
+        } else if (status !== 'verified') {
+          blocked = status;
+        }
+        const preparation = blocked ?? await prepareQueueSend(db, broadcast.account_id, {
+          p_recipient_id: row.id, p_claim_token: senderToken, p_phone: phone, p_default_cap: dailyCap,
+        });
         if (preparation !== 'started' && preparation !== 'unavailable') {
           if (await updateRecipient(db, row.id, {
             status: 'failed',
-            error_message: preparation === 'excluded'
-              ? 'Not sent: number is on the opt-out / exclusion list'
-              : preparation === 'no_consent'
-                ? 'Not sent: no recorded consent for this contact'
-                : RECIPIENT_PREFLIGHT_MESSAGES[preparation],
+            error_message: SEND_BLOCK_MESSAGES[preparation],
             next_attempt_at: null,
             queue_skipped_opt_out: preparation === 'excluded',
             queue_rate_limited: false,
@@ -363,6 +378,7 @@ export async function drainBroadcast(
           break;
         }
 
+        if (firstSend) firstSendPhones.add(phone);
         const params = Array.isArray(row.template_params)
           ? row.template_params.filter((p): p is string => typeof p === 'string')
           : [];
@@ -396,6 +412,8 @@ export async function drainBroadcast(
           const message = lastErr instanceof Error ? lastErr.message : 'Unknown error';
           const undeliverable = lastErr instanceof MetaApiError && lastErr.code === UNDELIVERABLE_CODE;
           const rateLimited = kind === 'rate_limited';
+          const unknownOutcome = signal.aborted || (firstSend && kind === 'transient'
+            && (!(lastErr instanceof MetaApiError) || lastErr.httpStatus >= 500));
           const maxAttempts = rateLimited ? MAX_RATE_LIMIT_ATTEMPTS : MAX_ATTEMPTS;
           const errorAt = new Date(now()).toISOString();
           let rateLimitedUntil: string | null = null;
@@ -413,7 +431,7 @@ export async function drainBroadcast(
             if (error) throw new Error(`sender cooldown update failed: ${error.message}`);
             senderUpdate = null;
           }
-          if (kind !== 'permanent' && !signal.aborted && attempt < maxAttempts) {
+          if (kind !== 'permanent' && !unknownOutcome && attempt < maxAttempts) {
             await updateRecipient(db, row.id, {
               error_message: `Retrying (attempt ${attempt} of ${maxAttempts} failed): ${message}`,
               attempt_started_at: null,
@@ -424,7 +442,7 @@ export async function drainBroadcast(
           } else {
             const errorMessage = undeliverable
               ? `[${UNDELIVERABLE_CODE}] ${message.replace(/^\(#131026\)\s*/, '')}`
-              : signal.aborted ? INTERRUPTED_MESSAGE : message;
+              : unknownOutcome ? INTERRUPTED_MESSAGE : message;
             await updateRecipient(db, row.id, {
               status: 'failed', error_message: errorMessage,
               attempt_started_at: null, next_attempt_at: null,
