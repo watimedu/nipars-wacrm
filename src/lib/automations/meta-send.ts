@@ -5,10 +5,6 @@ import {
   engineSendInteractiveList,
 } from '@/lib/flows/meta-send'
 import { decrypt } from '@/lib/whatsapp/encryption'
-import {
-  phoneVariants,
-  isRecipientNotAllowedError,
-} from '@/lib/whatsapp/phone-utils'
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity'
 import { assertConversationInAccount } from '@/lib/whatsapp/conversation-scope'
 import {
@@ -19,6 +15,7 @@ import {
 import { supabaseAdmin } from './admin-client'
 import { getT } from '@/lib/i18n/translate'
 import { assertContactSendable } from '@/lib/whatsapp/quality-guard'
+import { sendWithFailureRecord } from '@/lib/whatsapp/recipient-preflight'
 import { getOutboundQualityHold, QUALITY_HOLD_MESSAGES, requiresOutreachConsent } from '@/lib/whatsapp/outbound-quality'
 
 const t = getT('LibErrors')
@@ -82,7 +79,7 @@ interface SendInteractiveArgs {
  *
  * Delegates to the Flows interactive senders
  * (`engineSendInteractiveButtons` / `engineSendInteractiveList`), which
- * already own the account-scoped lookup, phone-variant retry, and the
+ * already own the account-scoped recipient checks and the
  * `messages` insert with `interactive_payload` + `sender_type='bot'`.
  * Both engines want identical behaviour here, so there's one
  * implementation rather than a second hand-rolled copy that could drift.
@@ -210,30 +207,7 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
     return r.messageId
   }
 
-  // Same phone-variant retry as /api/whatsapp/send — Meta sandbox and
-  // numbers registered with/without a trunk 0 both require this to
-  // reliably land a message.
-  const variants = sendTarget.isPhone ? phoneVariants(sanitized) : [sanitized]
-  let workingPhone = sanitized
-  let waMessageId = ''
-  let lastError: unknown = null
-  for (const v of variants) {
-    try {
-      waMessageId = await attempt(v)
-      workingPhone = v
-      lastError = null
-      break
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (!isRecipientNotAllowedError(msg)) throw err
-      lastError = err
-    }
-  }
-  if (lastError) throw lastError
-
-  if (sendTarget.isPhone && workingPhone !== sanitized) {
-    await db.from('contacts').update({ phone: workingPhone }).eq('id', contact.id)
-  }
+  const waMessageId = await sendWithFailureRecord(db, input.conversationId, 'bot', () => attempt(sanitized))
 
   // Persist the sent message so it appears in the inbox with a real
   // Meta message id. sender_type='bot' distinguishes automation sends

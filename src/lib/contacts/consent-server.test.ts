@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { loadBroadcastEligibility } from './consent-server';
+
+vi.mock('@/lib/whatsapp/recipient-preflight', () => ({
+  loadRecipientReachability: async () => new Map([['verified', 'verified']]),
+}));
 
 function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
   return {
@@ -22,7 +26,8 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
 describe('loadBroadcastEligibility', () => {
   const db = fakeDb({
     contacts: [
-      { account_id: 'a', phone_normalized: '923001112233', consent_status: 'granted' },
+      { id: 'verified', account_id: 'a', phone_normalized: '923001112233', consent_status: 'granted' },
+      { id: 'unverified', account_id: 'a', phone_normalized: '923001111111', consent_status: 'granted' },
       { account_id: 'a', phone_normalized: '923004445566', consent_status: 'unknown' },
       { account_id: 'a', phone_normalized: '923007778899', consent_status: 'granted' },
       { account_id: 'b', phone_normalized: '923000000000', consent_status: 'granted' },
@@ -32,7 +37,7 @@ describe('loadBroadcastEligibility', () => {
 
   it('allows consented, refuses unknown/excluded/unknown-contact, scoped to the account', async () => {
     const check = await loadBroadcastEligibility(db, 'a', [
-      '+92 300 1112233', '923004445566', '+923007778899', '+923000000000', '+923009999999',
+      '+92 300 1112233', '923004445566', '+923007778899', '+923000000000', '+923009999999', '+923001111111',
     ]);
     expect(check('+92 300 1112233')).toEqual({ eligible: true });
     expect(check('923004445566')).toEqual({ eligible: false, reason: 'no_consent' });
@@ -40,5 +45,6 @@ describe('loadBroadcastEligibility', () => {
     // Another college's consented contact doesn't count for this one.
     expect(check('+923000000000')).toEqual({ eligible: false, reason: 'no_consent' });
     expect(check('+923009999999')).toEqual({ eligible: false, reason: 'no_consent' });
+    expect(check('+923001111111')).toEqual({ eligible: false, reason: 'unverified' });
   });
 });

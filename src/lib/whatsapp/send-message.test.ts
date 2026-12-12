@@ -166,6 +166,12 @@ const sendTemplateMessage = vi.fn(async () => ({ messageId: 'wamid.1' }));
 
 // Stub only the senders — the module also exports INTERACTIVE_LIMITS,
 // which `interactive.ts` needs for the payload validation covered above.
+vi.mock('@/lib/whatsapp/recipient-preflight', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/whatsapp/recipient-preflight')>()),
+  loadRecipientReachability: async (_db: unknown, _accountId: string, ids: string[]) =>
+    new Map(ids.map((id) => [id, 'verified'])),
+}));
+
 vi.mock('@/lib/whatsapp/meta-api', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getPhoneNumberQuality: vi.fn(async () => 'GREEN'),
@@ -513,8 +519,6 @@ describe('sendMessageToConversation — BSUID recipients (#519)', () => {
       { conversationId: 'cv-1', messageType: 'text', contentText: 'hi' }
     );
 
-    // Only the phone path supports the trunk-prefix variant retry, so
-    // it wins whenever we have a usable number.
     expect(vi.mocked(sendTextMessage)).toHaveBeenCalledWith(
       expect.objectContaining({ to: '15551234567' })
     );

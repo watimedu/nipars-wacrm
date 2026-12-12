@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { UNDELIVERABLE_CODE } from '@/lib/whatsapp/meta-error-explain'
+import { RECIPIENT_PREFLIGHT_MESSAGES, type Reachability } from '@/lib/whatsapp/recipient-preflight'
 
 const state = vi.hoisted(() => ({
   templateRows: [] as unknown[],
   insertedMessage: null as Record<string, unknown> | null,
-  lastFailedMessage: null as { error_code: number } | null,
+  reachability: 'verified' as Reachability,
+}))
+
+vi.mock('@/lib/whatsapp/recipient-preflight', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/whatsapp/recipient-preflight')>()),
+  loadRecipientReachability: async (_db: unknown, _accountId: string, ids: string[]) =>
+    new Map(ids.map((id) => [id, state.reachability])),
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
@@ -34,7 +40,6 @@ vi.mock('./admin-client', () => ({
             return { data: { id: 'ct-1', phone: '15551234567', wa_user_id: null, consent_status: 'granted' }, error: null }
           }
           if (table === 'conversations') return { data: { id: 'cv-1' }, error: null }
-          if (table === 'messages') return { data: state.lastFailedMessage, error: null }
           return { data: null, error: null }
         },
         single: async () => {
@@ -102,7 +107,7 @@ const BODY_COMPONENT = {
 beforeEach(() => {
   state.templateRows = []
   state.insertedMessage = null
-  state.lastFailedMessage = null
+  state.reachability = 'verified'
   vi.stubGlobal('fetch', fetchMock)
 })
 
@@ -111,9 +116,9 @@ afterEach(() => {
 })
 
 it('blocks an undeliverable contact before sending to Meta', async () => {
-  state.lastFailedMessage = { error_code: UNDELIVERABLE_CODE }
+  state.reachability = 'undeliverable'
 
-  await expect(engineSendTemplate(SEND_ARGS)).rejects.toThrow('Contact number is marked as undeliverable by Meta.')
+  await expect(engineSendTemplate(SEND_ARGS)).rejects.toThrow(RECIPIENT_PREFLIGHT_MESSAGES.undeliverable)
   expect(fetchMock).not.toHaveBeenCalled()
   expect(state.insertedMessage).toBeNull()
 })

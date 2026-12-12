@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('@/lib/whatsapp/recipient-preflight', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/whatsapp/recipient-preflight')>()),
+  loadRecipientReachability: async (_db: unknown, _accountId: string, ids: string[]) =>
+    new Map(ids.map((id) => [id, 'verified'])),
+}))
+
 vi.mock('@/lib/supabase/admin', () => ({ supabaseServiceRole: () => supabaseMock }))
 
 // ---------------------------------------------------------------------------

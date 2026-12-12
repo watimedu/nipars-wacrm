@@ -9,15 +9,12 @@ import {
 } from '@/lib/whatsapp/meta-api'
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive'
 import { decrypt } from '@/lib/whatsapp/encryption'
-import {
-  phoneVariants,
-  isRecipientNotAllowedError,
-} from '@/lib/whatsapp/phone-utils'
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity'
 import { assertConversationInAccount } from '@/lib/whatsapp/conversation-scope'
 import { supabaseAdmin } from './admin-client'
 import { getT } from '@/lib/i18n/translate'
 import { assertContactSendable } from '@/lib/whatsapp/quality-guard'
+import { sendWithFailureRecord } from '@/lib/whatsapp/recipient-preflight'
 
 const t = getT('LibErrors')
 
@@ -28,7 +25,7 @@ const t = getT('LibErrors')
 // engineSendTemplate) but emits interactive button + list messages.
 // Kept separate from the automations file so the two engines don't
 // fight over each other's shape — once both stabilize, the
-// phone-variant retry + DB persistence are obvious extraction
+// Meta requests and DB persistence are obvious extraction
 // candidates into a shared base.
 //
 // PR #1 ships this in isolation: callers don't exist yet. PR #2
@@ -85,7 +82,7 @@ interface SendTextEngineArgs {
  * both prompt the customer with text and either auto-advance (the
  * send_message case) or suspend awaiting a text reply (collect_input).
  *
- * Wraps the same phone-variant retry + DB persistence pattern as the
+ * Wraps the same recipient checks and DB persistence pattern as the
  * interactive senders; the duplication will be DRY'd into a shared
  * `engineSendBase` once the v2 features (templates with variables,
  * media sends) settle.
@@ -137,27 +134,7 @@ export async function engineSendText(
     return r.messageId
   }
 
-  const variants = sendTarget.isPhone ? phoneVariants(sanitized) : [sanitized]
-  let workingPhone = sanitized
-  let waMessageId = ''
-  let lastError: unknown = null
-  for (const v of variants) {
-    try {
-      waMessageId = await attempt(v)
-      workingPhone = v
-      lastError = null
-      break
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (!isRecipientNotAllowedError(msg)) throw err
-      lastError = err
-    }
-  }
-  if (lastError) throw lastError
-
-  if (sendTarget.isPhone && workingPhone !== sanitized) {
-    await db.from('contacts').update({ phone: workingPhone }).eq('id', contact.id)
-  }
+  const waMessageId = await sendWithFailureRecord(db, args.conversationId, 'bot', () => attempt(sanitized))
 
   const { error: msgErr } = await db.from('messages').insert({
     conversation_id: args.conversationId,
@@ -203,7 +180,7 @@ interface SendMediaEngineArgs {
  *
  * Used by the runner's `send_media` node. Auto-advances after the
  * send lands (same suspend semantics as send_message). Same
- * phone-variant retry + DB persistence as the text/interactive
+ * recipient checks and DB persistence as the text/interactive
  * senders; persists the outgoing message with `content_type` matching
  * the media kind so the inbox renders the right preview.
  */
@@ -258,27 +235,7 @@ export async function engineSendMedia(
     return r.messageId
   }
 
-  const variants = sendTarget.isPhone ? phoneVariants(sanitized) : [sanitized]
-  let workingPhone = sanitized
-  let waMessageId = ''
-  let lastError: unknown = null
-  for (const v of variants) {
-    try {
-      waMessageId = await attempt(v)
-      workingPhone = v
-      lastError = null
-      break
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (!isRecipientNotAllowedError(msg)) throw err
-      lastError = err
-    }
-  }
-  if (lastError) throw lastError
-
-  if (sendTarget.isPhone && workingPhone !== sanitized) {
-    await db.from('contacts').update({ phone: workingPhone }).eq('id', contact.id)
-  }
+  const waMessageId = await sendWithFailureRecord(db, args.conversationId, 'bot', () => attempt(sanitized))
 
   // content_type='image'|'video'|'document' — these are already in the
   // messages_content_type_check constraint (migration 001 + 010).
@@ -430,30 +387,7 @@ async function sendInteractiveViaMeta(
     return r.messageId
   }
 
-  // Same phone-variant retry as automations/meta-send.ts. Numbers
-  // registered with/without a trunk 0 + Meta's sandbox quirks all
-  // need this to reliably land a message.
-  const variants = sendTarget.isPhone ? phoneVariants(sanitized) : [sanitized]
-  let workingPhone = sanitized
-  let waMessageId = ''
-  let lastError: unknown = null
-  for (const v of variants) {
-    try {
-      waMessageId = await attempt(v)
-      workingPhone = v
-      lastError = null
-      break
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (!isRecipientNotAllowedError(msg)) throw err
-      lastError = err
-    }
-  }
-  if (lastError) throw lastError
-
-  if (sendTarget.isPhone && workingPhone !== sanitized) {
-    await db.from('contacts').update({ phone: workingPhone }).eq('id', contact.id)
-  }
+  const waMessageId = await sendWithFailureRecord(db, input.conversationId, 'bot', () => attempt(sanitized))
 
   // Persist the bot's prompt to the messages table so it appears in
   // the inbox. content_type='interactive' is supported as of

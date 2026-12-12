@@ -6,7 +6,7 @@
 // Given a conversation and message params, this:
 //   1. validates the params for the message type,
 //   2. loads the conversation + contact + WhatsApp config,
-//   3. sends to Meta (with phone-variant retry + contact auto-fix),
+//   3. checks delivery evidence and sends to the stored recipient,
 //   4. persists the message + updates the conversation,
 //   5. pauses any active Flow run for the contact (agent stepped in).
 //
@@ -36,10 +36,6 @@ import {
 } from '@/lib/whatsapp/interactive';
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
-import {
-  phoneVariants,
-  isRecipientNotAllowedError,
-} from '@/lib/whatsapp/phone-utils';
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
 import { applyPendingMessageStatuses } from '@/lib/whatsapp/message-status-sync';
 import type { Message, MessageTemplate } from '@/types';
@@ -51,6 +47,7 @@ import {
 } from '@/lib/whatsapp/template-body';
 import { assertContactSendable } from '@/lib/whatsapp/quality-guard';
 import { getOutboundQualityHold, QUALITY_HOLD_MESSAGES, requiresOutreachConsent } from '@/lib/whatsapp/outbound-quality';
+import { sendWithFailureRecord } from '@/lib/whatsapp/recipient-preflight';
 
 export const MEDIA_KINDS = ['image', 'video', 'document', 'audio'] as const;
 export const VALID_MESSAGE_TYPES = [
@@ -243,8 +240,7 @@ export async function sendMessageToConversation(
 
   const contact = conversation.contact;
 
-  // High Quality Guard: Ensure contact has not opted out or is undeliverable.
-  // This keeps Meta quality GREEN by preventing spam/unwanted sends.
+  // Check opt-outs and delivery evidence before any outbound request.
   if (contact?.id) {
     try {
       await assertContactSendable(db, accountId, contact.id);
@@ -261,8 +257,7 @@ export async function sendMessageToConversation(
   // ID. Meta withholds the phone number for a customer who has adopted
   // a WhatsApp username, so those contacts carry only a BSUID and are
   // reached through Meta's `recipient` field instead of `to` (issue
-  // #519). Phone stays preferred when we have one: only it supports the
-  // trunk-prefix variant retry below.
+  // #519). Use the stored phone when one is available.
   const resolvedTarget = resolveContactSendTarget(contact);
   if (!resolvedTarget) {
     throw new SendMessageError(
@@ -274,8 +269,6 @@ export async function sendMessageToConversation(
     );
   }
   const sendTarget = resolvedTarget.target;
-  const hasValidPhone = resolvedTarget.isPhone;
-  const sanitizedPhone = hasValidPhone ? sendTarget : '';
 
   // WhatsApp config, account-scoped.
   const { data: config, error: configError } = await credentialsDb
@@ -435,51 +428,14 @@ export async function sendMessageToConversation(
     return result.messageId;
   };
 
-  // Send via Meta — retry across phone-number variants if Meta rejects
-  // with "recipient not in allowed list"; persist a working variant
-  // back to the contact so the next send goes straight through.
-  let waMessageId = '';
-  let workingPhone = sendTarget;
+  let waMessageId: string;
   try {
-    // Variants only make sense for a phone number — a BSUID is opaque
-    // and has exactly one correct form, so it gets a single attempt.
-    const variants = hasValidPhone ? phoneVariants(sanitizedPhone) : [sendTarget];
-    let lastError: unknown = null;
-
-    for (const variant of variants) {
-      try {
-        waMessageId = await attempt(variant);
-        workingPhone = variant;
-        lastError = null;
-        break;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        if (!isRecipientNotAllowedError(message)) {
-          throw err;
-        }
-        lastError = err;
-        console.warn(
-          `[send-message] variant "${variant}" rejected by Meta, trying next…`
-        );
-      }
-    }
-
-    if (lastError) throw lastError;
+    waMessageId = await sendWithFailureRecord(db, conversationId, 'agent', () => attempt(sendTarget));
   } catch (err) {
     const message =
       err instanceof Error ? err.message : 'Unknown Meta API error';
-    console.error('[send-message] Meta send failed for all variants:', message);
+    console.error('[send-message] Meta send failed:', message);
     throw new SendMessageError('meta_error', `Meta API error: ${message}`, 502);
-  }
-
-  if (hasValidPhone && workingPhone !== sanitizedPhone) {
-    console.log(
-      `[send-message] Auto-corrected contact phone: ${sanitizedPhone} → ${workingPhone}`
-    );
-    await db
-      .from('contacts')
-      .update({ phone: workingPhone })
-      .eq('id', contact.id);
   }
 
   // Persist the sent message. Field names MUST match the messages

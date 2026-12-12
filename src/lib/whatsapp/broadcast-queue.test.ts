@@ -11,6 +11,11 @@ const templateBody = vi.hoisted(() => ({
 vi.mock('@/lib/whatsapp/template-body', () => templateBody);
 const getOutboundQualityHold = vi.hoisted(() => vi.fn<() => Promise<QualityHold | null>>());
 vi.mock('@/lib/whatsapp/outbound-quality', () => ({ getOutboundQualityHold }));
+const loadRecipientReachability = vi.hoisted(() => vi.fn<typeof import('./recipient-preflight').loadRecipientReachability>());
+vi.mock('@/lib/whatsapp/recipient-preflight', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./recipient-preflight')>()),
+  loadRecipientReachability,
+}));
 
 const { MetaApiError } = await import('@/lib/whatsapp/meta-api');
 const {
@@ -201,11 +206,30 @@ beforeEach(() => {
   clock = T0;
   sleep.mockClear();
   getOutboundQualityHold.mockReset().mockResolvedValue(null);
+  loadRecipientReachability.mockReset().mockImplementation(async (_db, _accountId, ids) =>
+    new Map(ids.map((id) => [id, 'verified'])),
+  );
   delete process.env.BROADCAST_SENDING_PAUSED;
 });
 afterEach(() => { delete process.env.BROADCAST_MESSAGES_PER_SECOND; vi.unstubAllEnvs(); });
 
 describe('drainBroadcast', () => {
+  it('blocks contacts without delivery evidence or with a prior 131026 before consuming quota', async () => {
+    const { db, tables } = world();
+    const send = vi.fn();
+    loadRecipientReachability.mockResolvedValueOnce(new Map([['c0', 'unverified'], ['c1', 'undeliverable']]));
+
+    expect(await drainBroadcast(db, 'b1', T0 + 50_000, { send, sleep, now }))
+      .toMatchObject({ sent: 0, failed: 2, finished: true });
+    expect(loadRecipientReachability).toHaveBeenCalledWith(db, 'acc', ['c0', 'c1']);
+    expect(send).not.toHaveBeenCalled();
+    expect(tables.whatsapp_queue_daily_usage ?? []).toHaveLength(0);
+    expect(tables.broadcast_recipients).toMatchObject([
+      { status: 'failed', attempt_count: 0, error_message: expect.stringContaining('no confirmed WhatsApp delivery') },
+      { status: 'failed', attempt_count: 0, error_message: expect.stringContaining('Meta previously could not deliver') },
+    ]);
+  });
+
   it('keeps the campaign and recipients untouched during a quality hold and resumes when cleared', async () => {
     const { db, tables } = world({ recipients: [{}] });
     tables.broadcasts[0].status = 'scheduled';

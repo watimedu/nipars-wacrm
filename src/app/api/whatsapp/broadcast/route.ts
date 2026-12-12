@@ -6,12 +6,8 @@ import { decrypt } from '@/lib/whatsapp/encryption'
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder'
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body'
 import { getOutboundQualityHold, QUALITY_HOLD_MESSAGES } from '@/lib/whatsapp/outbound-quality'
-import {
-  sanitizePhoneForMeta,
-  isValidE164,
-  phoneVariants,
-  isRecipientNotAllowedError,
-} from '@/lib/whatsapp/phone-utils'
+import { RECIPIENT_PREFLIGHT_MESSAGES } from '@/lib/whatsapp/recipient-preflight'
+import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils'
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -194,7 +190,9 @@ export async function POST(request: Request) {
           error:
             allowed.reason === 'excluded'
               ? t('broadcast.recipientExcluded')
-              : t('broadcast.recipientNoConsent'),
+              : allowed.reason === 'unverified' || allowed.reason === 'undeliverable'
+                ? RECIPIENT_PREFLIGHT_MESSAGES[allowed.reason]
+                : t('broadcast.recipientNoConsent'),
         })
         failedCount++
         continue
@@ -210,56 +208,29 @@ export async function POST(request: Request) {
         continue
       }
 
-      // Retry with phone variants on "not in allowed list" so numbers
-      // that differ only in a trunk-prefix 0 still reach recipients.
-      const variants = phoneVariants(sanitized)
-      let sentMessageId: string | null = null
-      let lastError: string | null = null
-
-      for (const variant of variants) {
-        try {
-          const result = await sendTemplateMessage({
-            accountId,
-            phoneNumberId: config.phone_number_id,
-            accessToken,
-            to: variant,
-            templateName: template_name,
-            language: resolvedTemplate.language,
-            template: templateRow ?? undefined,
-            messageParams: recipient.messageParams,
-            params: recipient.params ?? [],
-          })
-          sentMessageId = result.messageId
-          lastError = null
-          break
-        } catch (error) {
-          const errorMessage =
-            error instanceof Error ? error.message : t('common.unknownError')
-          if (!isRecipientNotAllowedError(errorMessage)) {
-            lastError = errorMessage
-            break
-          }
-          lastError = errorMessage
-          // retry with next variant
-        }
-      }
-
-      if (sentMessageId) {
+      try {
+        const { messageId } = await sendTemplateMessage({
+          accountId,
+          phoneNumberId: config.phone_number_id,
+          accessToken,
+          to: sanitized,
+          templateName: template_name,
+          language: resolvedTemplate.language,
+          template: templateRow ?? undefined,
+          messageParams: recipient.messageParams,
+          params: recipient.params ?? [],
+        })
         results.push({
           phone: recipient.phone,
           status: 'sent',
-          whatsapp_message_id: sentMessageId,
+          whatsapp_message_id: messageId,
         })
         sentCount++
-      } else {
-        console.error(
-          `Failed to send broadcast to ${recipient.phone}:`,
-          lastError
-        )
+      } catch (error) {
         results.push({
           phone: recipient.phone,
           status: 'failed',
-          error: lastError || t('common.unknownError'),
+          error: error instanceof Error ? error.message : t('common.unknownError'),
         })
         failedCount++
       }

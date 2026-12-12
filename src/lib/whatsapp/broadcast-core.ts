@@ -8,8 +8,7 @@
 //                        `broadcasts` row + `broadcast_recipients`
 //                        rows (status 'pending'), return a plan.
 //   deliverBroadcast() — send each recipient's template via Meta
-//                        (phone-variant retry), stamp each recipient
-//                        row + the aggregate counts, finalize status.
+//                        and record each recipient result.
 //
 // Recipient rows carry `whatsapp_message_id`, so the inbound webhook's
 // status handler (which matches on that column) updates delivered/read
@@ -21,11 +20,9 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { getOutboundQualityHold, QUALITY_HOLD_MESSAGES } from '@/lib/whatsapp/outbound-quality';
-import {
-  parseInternationalPhone,
-  phoneVariants,
-  isRecipientNotAllowedError,
-} from '@/lib/whatsapp/phone-utils';
+import { isUndeliverableSend, RECIPIENT_PREFLIGHT_MESSAGES } from '@/lib/whatsapp/recipient-preflight';
+import { UNDELIVERABLE_CODE } from '@/lib/whatsapp/meta-error-explain';
+import { parseInternationalPhone } from '@/lib/whatsapp/phone-utils';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import type { MessageTemplate } from '@/types';
 import { findOrCreateContact } from '@/lib/api/v1/contacts';
@@ -294,58 +291,48 @@ export async function deliverBroadcast(
           error_message:
             allowed.reason === 'excluded'
               ? 'Not sent: number is on the opt-out / exclusion list'
-              : 'Not sent: no recorded consent for this contact',
+              : allowed.reason === 'unverified' || allowed.reason === 'undeliverable'
+                ? RECIPIENT_PREFLIGHT_MESSAGES[allowed.reason]
+                : 'Not sent: no recorded consent for this contact',
         })
         .eq('id', recipient.recipientRowId);
       continue;
     }
 
-    const variants = phoneVariants(recipient.phone);
-    let sentMessageId: string | null = null;
-    let lastError: string | null = null;
-
-    for (const variant of variants) {
-      try {
-        const result = await sendTemplateMessage({
-          accountId: plan.accountId,
-          phoneNumberId: plan.phoneNumberId,
-          accessToken: plan.accessToken,
-          to: variant,
-          templateName: plan.templateName,
-          language: plan.templateLanguage,
-          template: plan.templateRow ?? undefined,
-          params: recipient.params,
-        });
-        sentMessageId = result.messageId;
-        lastError = null;
-        break;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unknown error';
-        lastError = message;
-        // Only a "recipient not allowed" error is worth another variant.
-        if (!isRecipientNotAllowedError(message)) break;
-      }
-    }
-
-    if (sentMessageId) {
-      await db
-        .from('broadcast_recipients')
-        .update({
-          status: 'sent',
-          sent_at: new Date().toISOString(),
-          whatsapp_message_id: sentMessageId,
-          error_message: null,
-        })
-        .eq('id', recipient.recipientRowId);
-    } else {
+    let messageId: string;
+    try {
+      ({ messageId } = await sendTemplateMessage({
+        accountId: plan.accountId,
+        phoneNumberId: plan.phoneNumberId,
+        accessToken: plan.accessToken,
+        to: recipient.phone,
+        templateName: plan.templateName,
+        language: plan.templateLanguage,
+        template: plan.templateRow ?? undefined,
+        params: recipient.params,
+      }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      const undeliverable = isUndeliverableSend(error);
       await db
         .from('broadcast_recipients')
         .update({
           status: 'failed',
-          error_message: lastError || 'Unknown error',
+          error_message: undeliverable ? `[${UNDELIVERABLE_CODE}] ${message}` : message,
+          queue_error_at: new Date().toISOString(),
         })
         .eq('id', recipient.recipientRowId);
+      continue;
     }
+    await db
+      .from('broadcast_recipients')
+      .update({
+        status: 'sent',
+        sent_at: new Date().toISOString(),
+        whatsapp_message_id: messageId,
+        error_message: null,
+      })
+      .eq('id', recipient.recipientRowId);
   }
 
   await finalizeBroadcastStatus(db, plan.broadcastId);

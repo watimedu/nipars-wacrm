@@ -43,6 +43,7 @@ import { getDailyMessageCap } from '@/lib/whatsapp/broadcast-daily-cap';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import { ensureTemplateHeaderMedia } from '@/lib/whatsapp/template-header-media';
 import { getOutboundQualityHold, type QualityHold } from '@/lib/whatsapp/outbound-quality';
+import { loadRecipientReachability, RECIPIENT_PREFLIGHT_MESSAGES } from '@/lib/whatsapp/recipient-preflight';
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder';
 import { finalizeBroadcastStatus } from '@/lib/whatsapp/broadcast-core';
 
@@ -123,6 +124,7 @@ export interface WorkerPlan {
 
 interface QueueRow {
   id: string;
+  contact_id: string | null;
   attempt_count: number | null;
   template_params: unknown;
   contact: { phone?: string | null } | { phone?: string | null }[] | null;
@@ -160,7 +162,7 @@ async function updateRecipient(db: SupabaseClient, id: string, values: Record<st
   return (data ?? []).length > 0;
 }
 
-type SendPreparation = 'started' | 'unavailable' | 'excluded' | 'no_consent';
+type SendPreparation = 'started' | 'unavailable' | 'excluded' | 'no_consent' | 'unverified' | 'undeliverable';
 
 function rpcMissing(code: string | undefined): boolean {
   return code === 'PGRST202' || code === '42883';
@@ -304,11 +306,13 @@ export async function drainBroadcast(
       const recipientsById = new Map<string, QueueRow>();
       if (ids.length > 0) {
         const { data: rows, error: rowsErr } = await db.from('broadcast_recipients')
-          .select('id, attempt_count, template_params, contact:contacts(phone)')
+          .select('id, contact_id, attempt_count, template_params, contact:contacts(phone)')
           .eq('broadcast_id', broadcastId).eq('status', 'pending').in('id', ids);
         if (rowsErr) throw new Error(`recipient load failed: ${rowsErr.message}`);
         for (const row of (rows ?? []) as QueueRow[]) recipientsById.set(row.id, row);
       }
+      const verified = await loadRecipientReachability(db, broadcast.account_id,
+        [...recipientsById.values()].flatMap((row) => row.contact_id ? [row.contact_id] : []));
       for (const claim of claimed) {
         const row = recipientsById.get(claim.id);
         if (!row) continue;
@@ -327,15 +331,20 @@ export async function drainBroadcast(
             next_attempt_at: null, queue_rate_limited: false, queue_error_at: new Date(now()).toISOString() })) result.failed++;
           continue;
         }
-        const preparation = await prepareQueueSend(db, broadcast.account_id, {
-          p_recipient_id: row.id, p_claim_token: senderToken, p_phone: phone, p_default_cap: dailyCap,
-        });
-        if (preparation === 'excluded' || preparation === 'no_consent') {
+        const reachability = (row.contact_id && verified.get(row.contact_id)) || 'unverified';
+        const preparation = reachability === 'verified'
+          ? await prepareQueueSend(db, broadcast.account_id, {
+              p_recipient_id: row.id, p_claim_token: senderToken, p_phone: phone, p_default_cap: dailyCap,
+            })
+          : reachability;
+        if (preparation !== 'started' && preparation !== 'unavailable') {
           if (await updateRecipient(db, row.id, {
             status: 'failed',
             error_message: preparation === 'excluded'
               ? 'Not sent: number is on the opt-out / exclusion list'
-              : 'Not sent: no recorded consent for this contact',
+              : preparation === 'no_consent'
+                ? 'Not sent: no recorded consent for this contact'
+                : RECIPIENT_PREFLIGHT_MESSAGES[preparation],
             next_attempt_at: null,
             queue_skipped_opt_out: preparation === 'excluded',
             queue_rate_limited: false,
