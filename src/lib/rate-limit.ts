@@ -193,6 +193,8 @@ export const RATE_LIMITS = {
   aiAutoReplyAccount: { limit: 30, windowMs: 60_000 },
   whatsappAdmin: { limit: 30, windowMs: 60_000 },
   whatsappHealth: { limit: 30, windowMs: 60_000 },
+  whatsappAnalytics: { limit: 30, windowMs: 60_000 },
+  whatsappTemplateComparison: { limit: 10, windowMs: 60 * 60_000 },
   whatsappMedia: { limit: 240, windowMs: 60_000 },
   automationTrigger: { limit: 30, windowMs: 60_000 },
 } as const;

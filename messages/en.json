@@ -110,6 +110,42 @@
       "title": "Not enough data yet"
     },
     "overview": {
+      "whatsappAnalytics": {
+        "title": "WhatsApp delivery & feedback",
+        "manager": "WhatsApp Manager",
+        "deliveryRate": "Delivery rate",
+        "deliveryCounts": "{delivered} delivered of {sent} sent by the connected number",
+        "deliveryUnavailable": "Delivery data is unavailable from Meta for this period.",
+        "noDeliveryData": "Meta has not published delivery counts for this period yet.",
+        "relativeOnly": "Meta provides a relative ranking for eligible templates.",
+        "spamReports": "Spam reports",
+        "blockRate": "Block rate",
+        "noReportTotals": "Meta does not provide spam report totals through this API.",
+        "loading": "Loading Meta data…",
+        "retry": "Retry",
+        "showComparison": "Compare template feedback",
+        "hideComparison": "Hide template comparison",
+        "comparisonScope": "Last {days} complete days (UTC). Meta requires at least 1,000 sends per template.",
+        "firstTemplate": "First template",
+        "secondTemplate": "Second template",
+        "chooseTemplate": "Choose a template",
+        "compare": "Compare",
+        "comparisonUnavailable": "Template comparison is unavailable from Meta.",
+        "needsTwoTemplates": "Comparison requires two approved templates synced from Meta.",
+        "insufficientVolume": "Meta requires at least 1,000 sends for each template in this period.",
+        "comparisonRateLimited": "The comparison limit was reached. Try again later.",
+        "lowerBlockRate": "Lower in Meta’s block-rate ranking",
+        "topReason": "Top block reason · {reason}",
+        "reasonUnavailable": "Unavailable",
+        "reasons": {
+          "SPAM": "Spam",
+          "OFFENSIVE_MESSAGES": "Offensive messages",
+          "NO_SIGN_UP": "Did not sign up",
+          "NO_LONGER_NEEDED": "No longer needed",
+          "OTP_NOT_REQUESTED": "Code not requested",
+          "OTHER": "Other"
+        }
+      },
       "loadFailed": "Couldn't load the dashboard.",
       "retry": "Try again",
       "header": {

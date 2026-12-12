@@ -110,6 +110,42 @@
       "title": "Ainda não há dados suficientes"
     },
     "overview": {
+      "whatsappAnalytics": {
+        "title": "Entregas e feedback do WhatsApp",
+        "manager": "WhatsApp Manager",
+        "deliveryRate": "Taxa de entrega",
+        "deliveryCounts": "{delivered} entregues de {sent} enviados pelo número conectado",
+        "deliveryUnavailable": "A Meta não disponibilizou dados de entrega para este período.",
+        "noDeliveryData": "A Meta ainda não publicou os totais de entrega deste período.",
+        "relativeOnly": "A Meta oferece uma classificação relativa para modelos elegíveis.",
+        "spamReports": "Denúncias de spam",
+        "blockRate": "Taxa de bloqueio",
+        "noReportTotals": "Esta API da Meta não fornece totais de denúncias de spam.",
+        "loading": "Carregando dados da Meta…",
+        "retry": "Tentar novamente",
+        "showComparison": "Comparar feedback de modelos",
+        "hideComparison": "Ocultar comparação",
+        "comparisonScope": "Últimos {days} dias completos (UTC). A Meta exige pelo menos 1.000 envios por modelo.",
+        "firstTemplate": "Primeiro modelo",
+        "secondTemplate": "Segundo modelo",
+        "chooseTemplate": "Escolha um modelo",
+        "compare": "Comparar",
+        "comparisonUnavailable": "A comparação de modelos está indisponível na Meta.",
+        "needsTwoTemplates": "São necessários dois modelos aprovados e sincronizados da Meta.",
+        "insufficientVolume": "A Meta exige pelo menos 1.000 envios de cada modelo neste período.",
+        "comparisonRateLimited": "O limite de comparações foi atingido. Tente novamente mais tarde.",
+        "lowerBlockRate": "Menor na classificação de bloqueios da Meta",
+        "topReason": "Principal motivo de bloqueio · {reason}",
+        "reasonUnavailable": "Indisponível",
+        "reasons": {
+          "SPAM": "Spam",
+          "OFFENSIVE_MESSAGES": "Mensagens ofensivas",
+          "NO_SIGN_UP": "Sem cadastro",
+          "NO_LONGER_NEEDED": "Não é mais necessário",
+          "OTP_NOT_REQUESTED": "Código não solicitado",
+          "OTHER": "Outro"
+        }
+      },
       "loadFailed": "Não foi possível carregar o painel.",
       "retry": "Tentar novamente",
       "header": {

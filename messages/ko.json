@@ -110,6 +110,42 @@
       "title": "아직 데이터가 충분하지 않습니다"
     },
     "overview": {
+      "whatsappAnalytics": {
+        "title": "WhatsApp 전송 및 피드백",
+        "manager": "WhatsApp 관리자",
+        "deliveryRate": "전송 성공률",
+        "deliveryCounts": "연결된 번호에서 보낸 {sent}건 중 {delivered}건 전달",
+        "deliveryUnavailable": "이 기간의 전송 데이터가 Meta에서 제공되지 않습니다.",
+        "noDeliveryData": "Meta가 아직 이 기간의 전송 건수를 공개하지 않았습니다.",
+        "relativeOnly": "Meta는 조건을 충족하는 템플릿에 대해 상대 순위를 제공합니다.",
+        "spamReports": "스팸 신고",
+        "blockRate": "차단율",
+        "noReportTotals": "이 Meta API는 스팸 신고 건수를 제공하지 않습니다.",
+        "loading": "Meta 데이터를 불러오는 중…",
+        "retry": "다시 시도",
+        "showComparison": "템플릿 피드백 비교",
+        "hideComparison": "템플릿 비교 숨기기",
+        "comparisonScope": "최근 완료된 {days}일(UTC). 템플릿당 최소 1,000건의 전송이 필요합니다.",
+        "firstTemplate": "첫 번째 템플릿",
+        "secondTemplate": "두 번째 템플릿",
+        "chooseTemplate": "템플릿 선택",
+        "compare": "비교",
+        "comparisonUnavailable": "Meta에서 템플릿 비교를 제공하지 않습니다.",
+        "needsTwoTemplates": "Meta에서 동기화된 승인 템플릿 2개가 필요합니다.",
+        "insufficientVolume": "이 기간에 각 템플릿을 최소 1,000건 전송해야 합니다.",
+        "comparisonRateLimited": "비교 한도에 도달했습니다. 나중에 다시 시도하세요.",
+        "lowerBlockRate": "Meta 차단율 순위가 더 낮음",
+        "topReason": "주요 차단 사유 · {reason}",
+        "reasonUnavailable": "데이터 없음",
+        "reasons": {
+          "SPAM": "스팸",
+          "OFFENSIVE_MESSAGES": "불쾌한 메시지",
+          "NO_SIGN_UP": "가입하지 않음",
+          "NO_LONGER_NEEDED": "더 이상 필요하지 않음",
+          "OTP_NOT_REQUESTED": "요청하지 않은 코드",
+          "OTHER": "기타"
+        }
+      },
       "loadFailed": "대시보드를 불러오지 못했습니다.",
       "retry": "다시 시도",
       "header": {

@@ -30,6 +30,7 @@ import { PipelineCard } from '@/components/dashboard/pipeline-card'
 import { ReplyQueueCard } from '@/components/dashboard/reply-queue-card'
 import { SetupChecklist } from '@/components/dashboard/setup-checklist'
 import { TeamCard } from '@/components/dashboard/team-card'
+import { WhatsAppAnalyticsCard } from '@/components/dashboard/whatsapp-analytics-card'
 
 const POLL_MS = 60_000
 const REALTIME_DEBOUNCE_MS = 2_000
@@ -47,7 +48,7 @@ function DashboardPageInner() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const range = parseOverviewRange(searchParams.get('range'))
-  const { defaultCurrency, profile } = useAuth()
+  const { accountId, defaultCurrency, profile } = useAuth()
 
   const [overview, setOverview] = useState<DashboardOverview | null>(null)
   const [failed, setFailed] = useState(false)
@@ -150,6 +151,10 @@ function DashboardPageInner() {
         range={range}
         onRangeChange={handleRangeChange}
       />
+
+      {accountId && data?.setup.whatsappConnected && (
+        <WhatsAppAnalyticsCard key={`${accountId}:${data.periodStart}:${range}`} periodStart={data.periodStart} range={range} />
+      )}
 
       {data && needsSetup(data.setup) ? (
         <SetupChecklist setup={data.setup} />
